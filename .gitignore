@@ -1,0 +1,78 @@
+# ==============================================================================
+# Git Ignore Configuration - Dynamic Workflow Automation System
+# ==============================================================================
+
+# Environment & Sensitive Files (CRITICAL: Never commit secrets)
+.env
+.env.local
+.env.*.local
+*.env
+
+# Python Bytecode & Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+
+# Database artifacts (local SQLite files if used during development/tests)
+*.sqlite
+*.sqlite3
+*.db
+
+# IDE & Editor specific files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Uploads directory (never commit user uploads, keep empty directory)
+uploads/*
+!uploads/.gitkeep
+
+# Explicitly Track Deliverables
+!.env.example
+!README.md

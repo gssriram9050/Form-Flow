@@ -2061,14 +2061,380 @@
             background: rgba(99, 102, 241, 0.08);
         }
 
-        @media (max-width: 900px) {
+        html, body {
+            max-width: 100%;
+            overflow-x: hidden;
+        }
+
+        img, svg, canvas, video {
+            max-width: 100%;
+        }
+
+        .view-section > *,
+        .card,
+        .page-header > div,
+        .builder-col-main,
+        .builder-col-side,
+        .question-card,
+        .q-info,
+        .rule-card,
+        .rule-content,
+        .stat-card,
+        .analytics-filter-group,
+        .chart-card,
+        .subs-filter-item,
+        .modal-dialog,
+        .public-card,
+        .auth-card {
+            min-width: 0;
+        }
+
+        .modal-dialog {
+            max-width: calc(100vw - 24px);
+            overflow-y: auto;
+        }
+
+        .ff-floating-menu {
+            max-width: calc(100vw - 24px);
+            max-height: min(260px, 85dvh);
+        }
+
+        .ff-calendar-popover {
+            max-width: calc(100vw - 24px);
+            max-height: 85dvh;
+            overflow-y: auto;
+        }
+
+        /* Collapsible tablet/mobile navigation drawer controls (hidden on desktop >= 1024px) */
+        .nav-hamburger-btn {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            width: 36px;
+            height: 36px;
+            border-radius: 8px;
+            background: rgba(30, 41, 59, 0.78);
+            border: 1px solid rgba(148, 163, 184, 0.24);
+            color: var(--text-primary);
+            cursor: pointer;
+            flex-shrink: 0;
+            transition: all var(--transition-fast);
+        }
+
+        .nav-hamburger-btn:hover {
+            border-color: rgba(129, 140, 248, 0.45);
+            background: rgba(51, 65, 85, 0.88);
+        }
+
+        .nav-drawer-backdrop,
+        .mobile-nav-drawer {
+            display: none;
+        }
+
+        @media (hover: none) {
+            .btn-icon[title]:hover::after,
+            .btn-icon[title]:active::after {
+                display: none !important;
+                opacity: 0 !important;
+            }
+        }
+
+        @media (max-width: 1023px) {
+            #top-nav {
+                padding: 0 1rem;
+            }
+
+            .nav-left {
+                gap: 0.75rem;
+            }
+
+            #top-nav .nav-links,
+            #top-nav .user-pill-container {
+                display: none;
+            }
+
+            .nav-hamburger-btn {
+                display: inline-flex;
+            }
+
+            .nav-drawer-backdrop {
+                display: block;
+                position: fixed;
+                inset: 0;
+                background: rgba(5, 7, 11, 0.72);
+                backdrop-filter: blur(4px);
+                -webkit-backdrop-filter: blur(4px);
+                z-index: 90;
+                opacity: 0;
+                visibility: hidden;
+                pointer-events: none;
+                transition: opacity var(--transition-fast), visibility var(--transition-fast);
+            }
+
+            .nav-drawer-backdrop.open {
+                opacity: 1;
+                visibility: visible;
+                pointer-events: auto;
+            }
+
+            .mobile-nav-drawer {
+                display: flex;
+                flex-direction: column;
+                position: fixed;
+                top: 0;
+                left: 0;
+                bottom: 0;
+                width: min(296px, 84vw);
+                max-width: calc(100vw - 24px);
+                max-height: 100dvh;
+                background: #0B0E14;
+                border-right: 1px solid var(--border-color);
+                box-shadow: var(--shadow-lg);
+                z-index: 95;
+                padding: 1rem;
+                overflow-y: auto;
+                transform: translateX(-105%);
+                transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+            }
+
+            .mobile-nav-drawer.open {
+                transform: translateX(0);
+            }
+
+            .mobile-drawer-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding-bottom: 0.9rem;
+                margin-bottom: 0.85rem;
+                border-bottom: 1px solid var(--border-color);
+            }
+
+            .mobile-drawer-links {
+                display: flex;
+                flex-direction: column;
+                gap: 0.35rem;
+                flex: 1;
+            }
+
+            .mobile-drawer-links .nav-link {
+                width: 100%;
+                justify-content: flex-start;
+                padding: 0.65rem 0.85rem;
+            }
+
+            .mobile-drawer-footer {
+                margin-top: 1rem;
+                padding-top: 0.9rem;
+                border-top: 1px solid var(--border-color);
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 0.65rem;
+            }
+
+            .mobile-drawer-user {
+                display: flex;
+                align-items: center;
+                gap: 0.65rem;
+                min-width: 0;
+                flex: 1;
+            }
+
+            .mobile-drawer-user .user-details {
+                display: flex;
+                min-width: 0;
+            }
+
+            .mobile-drawer-user .user-name-txt,
+            .mobile-drawer-user .user-email-txt {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+
+            #main-workspace {
+                padding: 20px 18px 40px;
+            }
+
             .stats-grid { grid-template-columns: repeat(2, 1fr); }
-            .analytics-kpi-grid { grid-template-columns: 1fr; }
-            .analytics-charts-grid { grid-template-columns: 1fr; }
-            .subs-filter-bar { grid-template-columns: 1fr 1fr; }
+            .analytics-kpi-grid { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+            .analytics-charts-grid { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+            .subs-filter-bar { grid-template-columns: repeat(2, 1fr); }
             .dashboard-split-layout { grid-template-columns: 1fr; }
             .builder-grid { grid-template-columns: 1fr; }
             .builder-col-side { position: static; }
+
+            .modal-dialog {
+                max-width: calc(100vw - 24px) !important;
+                width: 100% !important;
+                max-height: 85dvh !important;
+                overflow-y: auto;
+                padding: 1.25rem !important;
+            }
+
+            #submissions-list-container {
+                max-height: none !important;
+                min-height: 220px;
+            }
+        }
+
+        @media (max-width: 767px) {
+            #top-nav {
+                padding: 0 0.75rem;
+            }
+
+            #btn-global-create-form {
+                padding: 0 11px;
+                height: 34px;
+                font-size: 12.5px;
+            }
+
+            #main-workspace {
+                padding: 16px 12px 32px;
+            }
+
+            .page-header {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0.9rem;
+                margin-bottom: 1.5rem;
+            }
+
+            .stats-grid { grid-template-columns: 1fr; gap: 14px; }
+            .analytics-kpi-grid { grid-template-columns: 1fr; gap: 14px; }
+            .analytics-charts-grid { grid-template-columns: 1fr; }
+            .subs-filter-bar { grid-template-columns: 1fr; }
+
+            .subs-mgmt-toolbar {
+                flex-direction: column;
+                align-items: stretch;
+            }
+
+            .subs-retention-box {
+                width: 100%;
+            }
+
+            .analytics-filter-bar {
+                padding: 16px;
+                gap: 0.85rem;
+            }
+
+            .analytics-filter-group {
+                min-width: 100%;
+            }
+
+            .card {
+                padding: 16px;
+            }
+
+            .public-wrapper {
+                padding: 1rem 0.75rem 2.5rem;
+            }
+
+            .public-card {
+                padding: 1.35rem 1rem !important;
+            }
+
+            .auth-container {
+                padding: 1.25rem 0.75rem;
+            }
+
+            .auth-card {
+                padding: 1.4rem 1.15rem;
+            }
+
+            .question-card {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0.75rem;
+            }
+
+            .q-actions-box {
+                justify-content: flex-end;
+                flex-wrap: wrap;
+            }
+
+            .rule-card {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 0.65rem;
+            }
+
+            #builder-view [style*="grid-template-columns: 1fr 1fr"],
+            #builder-view [style*="grid-template-columns:1fr 1fr"] {
+                grid-template-columns: 1fr !important;
+            }
+
+            .modal-overlay {
+                padding: 12px;
+            }
+
+            .pagination-bar {
+                flex-direction: column;
+                align-items: flex-start;
+            }
+
+            #toast {
+                left: 12px;
+                right: 12px;
+                bottom: 12px;
+                max-width: none;
+            }
+        }
+
+        .user-details {
+            min-width: 0;
+            max-width: 165px;
+        }
+
+        .user-name-txt,
+        .user-email-txt {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        @media (min-width: 1024px) and (max-width: 1120px) {
+            #top-nav {
+                padding: 0 1rem;
+            }
+
+            .nav-left {
+                gap: 1rem;
+            }
+
+            .nav-link {
+                padding: 0.42rem 0.65rem;
+            }
+
+            .nav-right {
+                gap: 0.55rem;
+            }
+
+            .user-pill-container {
+                gap: 0.5rem;
+                padding-left: 0.6rem;
+            }
+
+            .user-details {
+                max-width: 118px;
+            }
+        }
+
+        @media (min-width: 1600px) {
+            #top-nav {
+                padding-left: max(1.75rem, calc((100vw - 1440px) / 2));
+                padding-right: max(1.75rem, calc((100vw - 1440px) / 2));
+            }
+
+            #main-workspace {
+                max-width: 1400px;
+            }
+
+            .public-wrapper {
+                max-width: 720px;
+            }
         }
     </style>
 </head>
@@ -2079,6 +2445,9 @@
     <!-- ================================================================= -->
     <header id="top-nav" style="display: none;">
         <div class="nav-left">
+            <button type="button" class="nav-hamburger-btn" id="nav-drawer-toggle" aria-label="Open navigation menu" aria-expanded="false" onclick="toggleMobileNav()">
+                <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
             <div class="brand-box" onclick="navigateTo('overview-view')">
                 <span class="brand-mark" aria-hidden="true">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#brand-grad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -2135,6 +2504,59 @@
             </div>
         </div>
     </header>
+
+    <div id="nav-drawer-backdrop" class="nav-drawer-backdrop" onclick="closeMobileNav()"></div>
+    <aside id="mobile-nav-drawer" class="mobile-nav-drawer" aria-label="Navigation drawer" aria-hidden="true">
+        <div class="mobile-drawer-header">
+            <div class="brand-box" onclick="closeMobileNav(); navigateTo('overview-view');">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="url(#brand-grad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="3" width="6" height="6" rx="1.5"/>
+                        <rect x="15" y="4" width="6" height="5" rx="1.5"/>
+                        <rect x="15" y="15" width="6" height="6" rx="1.5"/>
+                        <path d="M9 6h6"/>
+                        <path d="M6 9v6a3 3 0 0 0 3 3h6"/>
+                    </svg>
+                </span>
+                <span class="brand-title">FormFlow</span>
+            </div>
+            <button type="button" class="btn-icon" title="Close menu" aria-label="Close navigation menu" onclick="closeMobileNav()">
+                <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+        </div>
+
+        <nav class="mobile-drawer-links">
+            <a class="nav-link active" id="drawer-nav-overview" onclick="closeMobileNav(); navigateTo('overview-view');">
+                <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+                Dashboard
+            </a>
+            <a class="nav-link" id="drawer-nav-forms" onclick="closeMobileNav(); navigateTo('forms-view');">
+                <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                Forms
+            </a>
+            <a class="nav-link" id="drawer-nav-builder" style="display: none;" onclick="closeMobileNav(); openActiveFormBuilder();">
+                <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                Form Builder
+            </a>
+            <a class="nav-link" id="drawer-nav-analytics" style="display: none;" onclick="closeMobileNav(); openAnalyticsDashboard(analyticsActiveFormId || (currentActiveForm ? currentActiveForm.id : null));">
+                <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                Analytics
+            </a>
+        </nav>
+
+        <div class="mobile-drawer-footer">
+            <div class="mobile-drawer-user">
+                <div class="avatar-circle" id="drawer-avatar">U</div>
+                <div class="user-details">
+                    <span class="user-name-txt" id="drawer-user-name">User</span>
+                    <span class="user-email-txt" id="drawer-user-email">user@workflow.local</span>
+                </div>
+            </div>
+            <button class="btn-signout" title="Sign Out" onclick="closeMobileNav(); handleSignOut();">
+                <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            </button>
+        </div>
+    </aside>
 
     <!-- ================================================================= -->
     <!-- AUTHENTICATION VIEW (Clean Centered Tabs)                         -->
@@ -2247,7 +2669,7 @@
                 <!-- Prominent Response ID Receipt Badge -->
                 <div style="background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(129, 140, 248, 0.3); border-radius: var(--radius-md); padding: 1.2rem; max-width: 460px; margin: 0 auto 1.35rem; text-align: center;">
                     <div style="color: var(--text-muted); font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 0.45rem; font-family: var(--font-mono);">Confirmation ID</div>
-                    <div style="display: flex; align-items: center; justify-content: center; gap: 0.75rem;">
+                    <div style="display: flex; align-items: center; justify-content: center; gap: 0.75rem; flex-wrap: wrap;">
                         <span id="success-response-id" style="font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 1.5rem; font-weight: 700; color: var(--cyan); letter-spacing: 0.04em;">RESP-XXXXXX</span>
                         <button type="button" class="btn btn-secondary btn-sm" onclick="copyResponseId()" title="Copy Response ID">
                             <svg class="ui-svg" style="width:14px;height:14px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -2257,21 +2679,21 @@
                 </div>
 
                 <div style="background: var(--bg-input); border-radius: var(--radius-md); padding: 1.25rem; max-width: 480px; margin: 0 auto 2rem; text-align: left; font-size: 0.85rem; border: 1px solid var(--border-color);">
-                    <div style="display: flex; justify-content: space-between; margin-bottom: 0.65rem;">
+                    <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.65rem;">
                         <span style="color: var(--text-muted);">Submission UUID:</span>
-                        <strong id="success-submission-id" style="font-family: var(--font-mono); color: var(--text-secondary); font-size: 0.8rem;"></strong>
+                        <strong id="success-submission-id" style="font-family: var(--font-mono); color: var(--text-secondary); font-size: 0.8rem; word-break: break-all;"></strong>
                     </div>
-                    <div style="display: flex; justify-content: space-between; margin-bottom: 0.65rem;">
+                    <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.65rem;">
                         <span style="color: var(--text-muted);">Submitted At:</span>
                         <span id="success-submitted-at" style="color: var(--text-primary); font-family: var(--font-mono);"></span>
                     </div>
-                    <div style="display: flex; justify-content: space-between;" id="success-completion-time-wrap">
+                    <div style="display: flex; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;" id="success-completion-time-wrap">
                         <span style="color: var(--text-muted);">Completion Time:</span>
                         <span id="success-completion-time" style="color: #38bdf8; font-family: var(--font-mono); font-weight: 600;"></span>
                     </div>
                 </div>
 
-                <div style="display: flex; gap: 1rem; justify-content: center;">
+                <div style="display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap;">
                     <button class="btn btn-primary btn-sm" onclick="resetPublicForm()">Submit Another Response</button>
                     <a href="/app" class="btn btn-secondary btn-sm">&larr; Back to Dashboard</a>
                 </div>
@@ -2346,7 +2768,7 @@
 
             <!-- Full-Width Recent Forms -->
             <div class="card" style="padding: 0; overflow: hidden;">
-                <div style="padding: 22px 24px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
+                <div style="padding: 22px 24px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
                     <div>
                         <h3 style="font-size: 16px; font-weight: 600; color: var(--text-primary);">Recent Forms</h3>
                         <p style="font-size: 13px; color: var(--text-secondary);">Latest forms and direct workspace actions</p>
@@ -2386,7 +2808,7 @@
                         <input type="text" id="forms-search-input" class="form-control" placeholder="Search forms by title or description..." style="padding-left: 2.45rem;" oninput="renderFormsTable()">
                     </div>
 
-                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                    <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                         <button class="btn btn-sm btn-secondary filter-btn active" data-filter="all" onclick="setFilter('all')">All</button>
                         <button class="btn btn-sm btn-secondary filter-btn" data-filter="draft" onclick="setFilter('draft')">Draft</button>
                         <button class="btn btn-sm btn-secondary filter-btn" data-filter="published" onclick="setFilter('published')">Published</button>
@@ -2502,7 +2924,7 @@
                     
                     <!-- Card 1: Form Details -->
                     <div class="card">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
                             <h3 style="font-size: 1.1rem; font-weight: 700; color: var(--text-primary);">Form Metadata</h3>
                             <button class="btn btn-primary" onclick="saveFormDetails()">Save Details</button>
                         </div>
@@ -2533,7 +2955,7 @@
 
                     <!-- Card 2.5: Conditional Logic Rules Card -->
                     <div class="card" id="rules-card">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
                             <div>
                                 <h3 style="font-size: 1.1rem; font-weight: 700; color: var(--text-primary);" id="builder-rules-count-header">Conditional Rules (0)</h3>
                                 <p style="font-size: 0.8rem; color: var(--text-secondary);">Dynamically show, hide, or require fields based on respondent answers</p>
@@ -3015,7 +3437,7 @@
     <!-- ================================================================= -->
     <div class="modal-overlay" id="modal-submissions">
         <div class="modal-dialog" style="max-width: 1240px; width: 94vw; max-height: 92vh; padding: 22px 24px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.85rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.85rem; flex-wrap: wrap; gap: 0.75rem;">
                 <div style="display: flex; align-items: center; gap: 0.7rem;">
                     <span class="stat-icon" style="width: 34px; height: 34px; color: var(--cyan);">
                         <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="20"/></svg>
@@ -3121,7 +3543,7 @@
             <!-- Pagination Controls -->
             <div class="pagination-bar" id="subs-pagination-bar">
                 <div id="subs-pagination-info">Showing 0 of 0 responses</div>
-                <div style="display: flex; align-items: center; gap: 0.5rem;">
+                <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-subs-prev" onclick="changeSubmissionsPage(-1)" disabled>&larr; Previous</button>
                     <span id="subs-page-indicator" style="font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-primary); padding: 0 0.4rem;">Page 1 of 1</span>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-subs-next" onclick="changeSubmissionsPage(1)" disabled>Next &rarr;</button>
@@ -3581,40 +4003,88 @@
             }
         }
 
+        function syncDrawerUserInfo() {
+            const topAvatar = document.getElementById("top-avatar");
+            const topName = document.getElementById("top-user-name");
+            const topEmail = document.getElementById("top-user-email");
+            const dAvatar = document.getElementById("drawer-avatar");
+            const dName = document.getElementById("drawer-user-name");
+            const dEmail = document.getElementById("drawer-user-email");
+            if (topAvatar && dAvatar) dAvatar.textContent = topAvatar.textContent;
+            if (topName && dName) dName.textContent = topName.textContent;
+            if (topEmail && dEmail) dEmail.textContent = topEmail.textContent;
+        }
+
+        function closeMobileNav() {
+            const drawer = document.getElementById("mobile-nav-drawer");
+            const backdrop = document.getElementById("nav-drawer-backdrop");
+            const toggleBtn = document.getElementById("nav-drawer-toggle");
+            if (drawer) {
+                drawer.classList.remove("open");
+                drawer.setAttribute("aria-hidden", "true");
+            }
+            if (backdrop) backdrop.classList.remove("open");
+            if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "false");
+        }
+
+        function toggleMobileNav() {
+            const drawer = document.getElementById("mobile-nav-drawer");
+            const backdrop = document.getElementById("nav-drawer-backdrop");
+            const toggleBtn = document.getElementById("nav-drawer-toggle");
+            if (!drawer) return;
+            const willOpen = !drawer.classList.contains("open");
+            if (willOpen) syncDrawerUserInfo();
+            drawer.classList.toggle("open", willOpen);
+            drawer.setAttribute("aria-hidden", willOpen ? "false" : "true");
+            if (backdrop) backdrop.classList.toggle("open", willOpen);
+            if (toggleBtn) toggleBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+        }
+
         function navigateTo(viewId) {
+            closeMobileNav();
             document.querySelectorAll(".view-section").forEach(sec => sec.classList.remove("active"));
             const target = document.getElementById(viewId);
             if (target) target.classList.add("active");
             window.scrollTo(0, 0);
 
-            // Update top nav active state
+            // Update top nav & drawer nav active state
             const overviewNav = document.getElementById("nav-overview");
             const formsNav = document.getElementById("nav-forms");
             const builderNav = document.getElementById("nav-builder");
             const analyticsNav = document.getElementById("nav-analytics");
+            const dOverviewNav = document.getElementById("drawer-nav-overview");
+            const dFormsNav = document.getElementById("drawer-nav-forms");
+            const dBuilderNav = document.getElementById("drawer-nav-builder");
+            const dAnalyticsNav = document.getElementById("drawer-nav-analytics");
 
-            overviewNav?.classList.remove("active");
-            formsNav?.classList.remove("active");
-            builderNav?.classList.remove("active");
-            analyticsNav?.classList.remove("active");
+            [overviewNav, formsNav, builderNav, analyticsNav, dOverviewNav, dFormsNav, dBuilderNav, dAnalyticsNav].forEach(el => {
+                el?.classList.remove("active");
+            });
 
             const isFormSpecificView = viewId === "builder-view" || viewId === "analytics-view" || viewId === "version-history-view";
             if (builderNav) builderNav.style.display = isFormSpecificView ? "inline-flex" : "none";
             if (analyticsNav) analyticsNav.style.display = isFormSpecificView ? "inline-flex" : "none";
+            if (dBuilderNav) dBuilderNav.style.display = isFormSpecificView ? "flex" : "none";
+            if (dAnalyticsNav) dAnalyticsNav.style.display = isFormSpecificView ? "flex" : "none";
 
             if (viewId === "overview-view") {
                 overviewNav?.classList.add("active");
+                dOverviewNav?.classList.add("active");
             } else if (viewId === "forms-view") {
                 formsNav?.classList.add("active");
+                dFormsNav?.classList.add("active");
                 renderFormsTable();
             } else if (viewId === "create-form-view") {
                 document.getElementById("new-form-title-input").value = "";
                 document.getElementById("new-form-desc-input").value = "";
             } else if (viewId === "builder-view" || viewId === "version-history-view") {
                 builderNav?.classList.add("active");
+                dBuilderNav?.classList.add("active");
             } else if (viewId === "analytics-view") {
                 analyticsNav?.classList.add("active");
+                dAnalyticsNav?.classList.add("active");
             }
+            syncDrawerUserInfo();
         }
 
         // ---------------------------------------------------------------------
@@ -3673,6 +4143,7 @@
 
             const recent = allForms.slice(0, 5);
             container.innerHTML = `
+                <div class="table-responsive">
                 <table class="data-table">
                     <thead>
                         <tr>
@@ -3718,6 +4189,7 @@
                         `).join("")}
                     </tbody>
                 </table>
+                </div>
             `;
         }
 
@@ -6571,23 +7043,28 @@
 
         function positionFloatingPopover(popoverEl, anchorEl, minWidth = 180) {
             const rect = anchorEl.getBoundingClientRect();
-            const width = Math.max(rect.width, minWidth);
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const maxAllowedW = Math.max(160, vw - 24);
+            const width = Math.min(Math.max(rect.width, minWidth), maxAllowedW);
             popoverEl.style.minWidth = `${width}px`;
+            popoverEl.style.maxWidth = `${maxAllowedW}px`;
+            popoverEl.style.maxHeight = "85dvh";
             if (popoverEl.classList.contains("ff-floating-menu")) {
                 popoverEl.style.width = `${width}px`;
             }
 
-            const vw = window.innerWidth;
-            const vh = window.innerHeight;
             let left = rect.left;
             const popRect = popoverEl.getBoundingClientRect();
-            const popW = popRect.width || width;
-            const popH = popRect.height || 240;
+            const popW = Math.min(popRect.width || width, maxAllowedW);
+            const popH = Math.min(popRect.height || 240, vh - 24);
 
-            if (left + popW > vw - 12) left = Math.max(12, vw - popW - 12);
+            left = Math.max(12, Math.min(left, vw - popW - 12));
             let top = rect.bottom + 6;
             if (top + popH > vh - 12 && rect.top > popH + 16) {
                 top = Math.max(12, rect.top - popH - 6);
+            } else {
+                top = Math.max(12, Math.min(top, Math.max(12, vh - popH - 12)));
             }
             popoverEl.style.left = `${left}px`;
             popoverEl.style.top = `${top}px`;
@@ -7351,8 +7828,17 @@
             }, true);
         }
 
+        window.addEventListener("resize", () => {
+            if (window.innerWidth >= 1024) closeMobileNav();
+        });
+
         window.addEventListener("keydown", (e) => {
             if (e.key === "Escape") {
+                const mobileDrawer = document.getElementById("mobile-nav-drawer");
+                if (mobileDrawer && mobileDrawer.classList.contains("open")) {
+                    closeMobileNav();
+                    return;
+                }
                 if (ffActiveSelect) {
                     e.stopImmediatePropagation();
                     closeFloatingSelectMenu(true);

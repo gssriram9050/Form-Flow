@@ -3191,6 +3191,72 @@
     <!-- ================================================================= -->
     <script>
         const API_BASE = "/api/v1";
+
+        function classifyBackendFailure(status, rawText) {
+            const text = typeof rawText === "string" ? rawText : "";
+            if (status === 429 || /\bError\s*1027\b|cf-error-code["']?\s*>\s*1027\b/i.test(text)) {
+                return "The service has temporarily reached its usage limit. Please try again later.";
+            }
+            if (status >= 500 || /\bError\s*(1101|1102|1105)\b|cf-error-code["']?\s*>\s*(1101|1102|1105)\b/i.test(text)) {
+                return "Something went wrong on the server. Your last action may not have been saved\u2014please try again shortly.";
+            }
+            return null;
+        }
+
+        function parseSafeJsonPayload(status, rawText) {
+            const mapped = classifyBackendFailure(status, rawText);
+            if (mapped) {
+                return { detail: mapped, _mappedError: true };
+            }
+            const trimmed = typeof rawText === "string" ? rawText.trim() : "";
+            if (trimmed) {
+                try {
+                    return JSON.parse(trimmed);
+                } catch (_) {
+                    return { _parseFailed: true, detail: trimmed.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180) || `Request failed (${status}).` };
+                }
+            }
+            return { detail: status >= 400 ? `Request failed (${status}).` : "" };
+        }
+
+        if (typeof window !== "undefined" && typeof window.fetch === "function") {
+            const _nativeFetch = window.fetch.bind(window);
+            window.fetch = async function(input, init) {
+                const urlStr = typeof input === "string" ? input : (input && input.url) || "";
+                const isApiCall = urlStr.startsWith(API_BASE);
+                let res;
+                try {
+                    res = await _nativeFetch(input, init);
+                } catch (err) {
+                    if (isApiCall && (err instanceof TypeError || !err || err.name === "TypeError")) {
+                        throw new TypeError("Unable to reach the server. Please check your internet connection and try again.");
+                    }
+                    throw err;
+                }
+                if (!isApiCall || !res) return res;
+
+                let cachedTextPromise = null;
+                const readBodyText = () => {
+                    if (!cachedTextPromise) {
+                        const target = typeof res.clone === "function" ? res.clone() : res;
+                        cachedTextPromise = target.text().catch(() => "");
+                    }
+                    return cachedTextPromise;
+                };
+                res.json = async function() {
+                    const rawText = await readBodyText();
+                    const parsed = parseSafeJsonPayload(res.status, rawText);
+                    if (res.ok && parsed && parsed._mappedError) {
+                        throw new Error(parsed.detail);
+                    }
+                    if (res.ok && parsed && parsed._parseFailed) {
+                        throw new Error("Something went wrong on the server. Your last action may not have been saved\u2014please try again shortly.");
+                    }
+                    return parsed;
+                };
+                return res;
+            };
+        }
         let currentAuthToken = localStorage.getItem("auth_token") || null;
         let currentUser = null;
         let allForms = [];
@@ -3471,6 +3537,11 @@
                 await loadForms();
                 showToast(`Signed in as ${currentUser.full_name || currentUser.email}`);
             } catch (err) {
+                const banner = document.getElementById("auth-form-error");
+                if (banner) {
+                    banner.textContent = err.message;
+                    banner.style.display = "block";
+                }
                 showToast(err.message, "error");
             }
         }
@@ -3560,9 +3631,13 @@
                     updateMetrics();
                     renderRecentForms();
                     renderFormsTable();
+                } else {
+                    const err = await res.json();
+                    showToast(err.detail || "Failed to load forms.", "error");
                 }
             } catch (err) {
                 console.error("Failed to load forms:", err);
+                showToast(err.message || "Unable to reach the server. Please check your internet connection and try again.", "error");
             }
         }
 
@@ -3808,7 +3883,10 @@
                 const res = await fetch(`${API_BASE}/forms/${formId}`, {
                     headers: authHeaders()
                 });
-                if (!res.ok) throw new Error("Could not load form schema");
+                if (!res.ok) {
+                    const err = await res.json();
+                    throw new Error(err.detail || "Could not load form schema");
+                }
 
                 currentActiveForm = await res.json();
                 analyticsActiveFormId = currentActiveForm.id;
@@ -5562,7 +5640,7 @@
                     }
                 } catch (_) {}
             } catch (err) {
-                showPublicErrorState(500, "Network error: Unable to reach the API server.");
+                showPublicErrorState(500, err && err.message ? err.message : "Unable to reach the server. Please check your internet connection and try again.");
             }
         }
 
@@ -6289,7 +6367,17 @@
 
                 xhr.onload = function() {
                     if (xhr.status >= 200 && xhr.status < 300) {
-                        const resData = JSON.parse(xhr.responseText);
+                        const resData = parseSafeJsonPayload(xhr.status, xhr.responseText);
+                        if (resData && resData._mappedError) {
+                            if (progressWrap) progressWrap.style.display = 'none';
+                            if (hiddenInput) hiddenInput.value = "";
+                            if (errDiv) {
+                                errDiv.textContent = resData.detail;
+                                errDiv.style.display = 'block';
+                            }
+                            event.target.value = "";
+                            return;
+                        }
                         if (progressBar) progressBar.style.width = '100%';
                         if (percentText) percentText.textContent = '100%';
                         if (statusText) statusText.textContent = 'Upload Complete';
@@ -6308,11 +6396,8 @@
                         }
                         evaluatePublicConditionalRules();
                     } else {
-                        let msg = "File exceeds 5 MB limit";
-                        try {
-                            const errRes = JSON.parse(xhr.responseText);
-                            msg = errRes.detail || msg;
-                        } catch(e) {}
+                        const errRes = parseSafeJsonPayload(xhr.status, xhr.responseText);
+                        const msg = (errRes && errRes.detail) || "File upload failed.";
                         if (progressWrap) progressWrap.style.display = 'none';
                         if (hiddenInput) hiddenInput.value = "";
                         if (errDiv) {
@@ -6326,7 +6411,7 @@
                 xhr.onerror = function() {
                     if (progressWrap) progressWrap.style.display = 'none';
                     if (errDiv) {
-                        errDiv.textContent = "Network error during file upload.";
+                        errDiv.textContent = "Unable to reach the server. Please check your internet connection and try again.";
                         errDiv.style.display = 'block';
                     }
                 };

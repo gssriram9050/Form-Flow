@@ -11,10 +11,10 @@ Implements Milestone 3 Task 3 deliverables:
 import uuid
 from typing import Optional
 from fastapi import APIRouter, Body, Path, Query, Response
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
+from app.db.d1 import D1Database
 
 from app.api.deps import DatabaseSession, CurrentUser
-from app.models.user import User
 from app.schemas.analytics import (
     ResponseDetailResponse,
     BulkDeleteResponsesRequest,
@@ -37,16 +37,16 @@ router = APIRouter(tags=["Response Export & Management"])
     summary="Export form responses as CSV",
     description="Exports collected responses as a downloadable responses.csv file using actual form field labels as headers."
 )
-def export_responses_csv(
+async def export_responses_csv(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
     version_id: Optional[uuid.UUID] = Query(None, description="Optional FormVersion UUID filter"),
     include_archived: bool = Query(False, description="Include retention-archived responses"),
     status: Optional[str] = Query("completed", description="Filter export status: completed, all, incomplete"),
-    db: Session = DatabaseSession,
-    current_user: User = CurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser
 ) -> Response:
     """Generate and return downloadable responses.csv."""
-    csv_text = response_management_service.export_csv(
+    csv_text = await response_management_service.export_csv(
         db=db,
         form_id=id,
         current_user=current_user,
@@ -69,16 +69,16 @@ def export_responses_csv(
     summary="Export form responses as JSON",
     description="Exports collected responses as a downloadable responses.json file."
 )
-def export_responses_json(
+async def export_responses_json(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
     version_id: Optional[uuid.UUID] = Query(None, description="Optional FormVersion UUID filter"),
     include_archived: bool = Query(False, description="Include retention-archived responses"),
     status: Optional[str] = Query("completed", description="Filter export status: completed, all, incomplete"),
-    db: Session = DatabaseSession,
-    current_user: User = CurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser
 ) -> Response:
     """Generate and return downloadable responses.json."""
-    json_text = response_management_service.export_json(
+    json_text = await response_management_service.export_json(
         db=db,
         form_id=id,
         current_user=current_user,
@@ -102,13 +102,13 @@ def export_responses_json(
     summary="Get individual response details",
     description="Fetches complete metadata and all submitted field answers for a single response."
 )
-def get_response_detail(
+async def get_response_detail(
     id: str = Path(..., description="Submission UUID or human-readable Response ID (e.g. RESP-...)"),
-    db: Session = DatabaseSession,
-    current_user: User = CurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser
 ) -> ResponseDetailResponse:
     """Retrieve complete single-response details for an owned form."""
-    return response_management_service.get_response_detail(
+    return await response_management_service.get_response_detail(
         db=db,
         response_identifier=id,
         current_user=current_user,
@@ -124,14 +124,14 @@ def get_response_detail(
     summary="Bulk delete selected responses for a form",
     description="Deletes selected responses belonging to the owner's form and writes an audit_logs entry."
 )
-def bulk_delete_form_responses(
+async def bulk_delete_form_responses(
     payload: BulkDeleteResponsesRequest,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession,
-    current_user: User = CurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser
 ) -> BulkDeleteResponsesResult:
     """Delete multiple selected responses scoped to a form and log the action."""
-    return response_management_service.bulk_delete_responses(
+    return await response_management_service.bulk_delete_responses(
         db=db,
         response_ids=payload.response_ids,
         current_user=current_user,
@@ -145,13 +145,13 @@ def bulk_delete_form_responses(
     summary="Bulk delete selected responses",
     description="Deletes multiple selected responses belonging to forms owned by the authenticated user and logs the deletion."
 )
-def bulk_delete_responses(
+async def bulk_delete_responses(
     payload: BulkDeleteResponsesRequest = Body(...),
-    db: Session = DatabaseSession,
-    current_user: User = CurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser
 ) -> BulkDeleteResponsesResult:
     """Delete multiple selected responses and record an audit log entry."""
-    return response_management_service.bulk_delete_responses(
+    return await response_management_service.bulk_delete_responses(
         db=db,
         response_ids=payload.response_ids,
         current_user=current_user,
@@ -168,14 +168,14 @@ def bulk_delete_responses(
     summary="Update form response retention policy",
     description="Sets retention_days on the form to control auto-archiving age threshold."
 )
-def update_form_retention_policy(
+async def update_form_retention_policy(
     payload: RetentionPolicyUpdate,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession,
-    current_user: User = CurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser
 ) -> RetentionPolicyResponse:
     """Update retention_days setting on the owner's form."""
-    return response_management_service.update_retention_policy(
+    return await response_management_service.update_retention_policy(
         db=db,
         form_id=id,
         retention_days=payload.retention_days,
@@ -189,15 +189,15 @@ def update_form_retention_policy(
     summary="Apply retention policy and auto-archive old responses",
     description="Archives responses older than retention_days and records the archival action in audit_logs."
 )
-def apply_form_retention_policy(
+async def apply_form_retention_policy(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
     payload: Optional[RetentionApplyRequest] = Body(None),
-    db: Session = DatabaseSession,
-    current_user: User = CurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser
 ) -> RetentionApplyResult:
     """Auto-archive responses older than retention_days and persist an audit log."""
     override_days = payload.retention_days if payload else None
-    return response_management_service.apply_retention_policy(
+    return await response_management_service.apply_retention_policy(
         db=db,
         form_id=id,
         current_user=current_user,

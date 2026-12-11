@@ -1,34 +1,37 @@
 """
-API Dependencies and Helpers.
-
-Provides reusable dependency injections for database sessions, JWT token
-extraction, user authentication, and authorization guard checks.
+API Dependencies and Helpers for Cloudflare D1 & JWT Authentication.
 """
+from types import SimpleNamespace
 from typing import Optional
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy.orm import Session
 
 from app.core.security import decode_access_token
-from app.db.session import get_db
-from app.models.user import User
+from app.db.d1 import D1Database
 from app.services.auth_service import auth_service
 
-# Bearer token extractor scheme
 security_scheme = HTTPBearer(auto_error=False)
 
-# Reusable database session dependency
+
+async def get_db(request: Request) -> D1Database:
+    """Resolve the Cloudflare D1 database binding from the current request scope."""
+    env = request.scope.get("env")
+    if env is None or getattr(env, "DB", None) is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="D1 database binding 'DB' is unavailable."
+        )
+    return D1Database(env.DB)
+
+
 DatabaseSession = Depends(get_db)
 
 
-def get_current_user(
-    db: Session = DatabaseSession,
+async def get_current_user(
+    db: D1Database = DatabaseSession,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme)
-) -> User:
-    """
-    Dependency verifying bearer JWT tokens and resolving the authenticated User model.
-    Raises HTTP 401 Unauthorized if token is missing, invalid, or expired.
-    """
+) -> SimpleNamespace:
+    """Verify bearer JWT token and resolve the authenticated user."""
     if not credentials or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -36,8 +39,7 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"}
         )
 
-    token = credentials.credentials
-    payload = decode_access_token(token)
+    payload = decode_access_token(credentials.credentials)
     if not payload or "sub" not in payload:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -45,8 +47,7 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"}
         )
 
-    user_id = payload["sub"]
-    user = auth_service.get_user_by_id(db, user_id)
+    user = await auth_service.get_user_by_id(db, payload["sub"])
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -63,28 +64,22 @@ def get_current_user(
     return user
 
 
-def get_current_active_user(
-    current_user: User = Depends(get_current_user)
-) -> User:
-    """Convenience alias ensuring the resolved user is active."""
+async def get_current_active_user(
+    current_user: SimpleNamespace = Depends(get_current_user)
+) -> SimpleNamespace:
     return current_user
 
 
-def get_optional_current_user(
-    db: Session = DatabaseSession,
+async def get_optional_current_user(
+    db: D1Database = DatabaseSession,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme)
-) -> Optional[User]:
-    """
-    Optional user dependency. Returns authenticated User if valid Bearer token
-    is supplied, otherwise returns None without throwing 401. Useful for endpoints
-    that support both anonymous and authenticated usage.
-    """
+) -> Optional[SimpleNamespace]:
     if not credentials or not credentials.credentials:
         return None
     payload = decode_access_token(credentials.credentials)
     if not payload or "sub" not in payload:
         return None
-    return auth_service.get_user_by_id(db, payload["sub"])
+    return await auth_service.get_user_by_id(db, payload["sub"])
 
 
 CurrentUser = Depends(get_current_user)

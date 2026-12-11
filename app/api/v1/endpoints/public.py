@@ -8,10 +8,10 @@ Implements Task 6 deliverables:
 """
 from typing import Optional
 from fastapi import APIRouter, Request, status, Path
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
+from app.db.d1 import D1Database
 
 from app.api.deps import DatabaseSession, OptionalCurrentUser
-from app.models.user import User
 from app.schemas.form import (
     PublicFormResponse,
     PublicStartResponse,
@@ -35,15 +35,15 @@ router = APIRouter(prefix="/public", tags=["Public Form Access & Submissions"])
     summary="Retrieve public form (direct endpoint)",
     description="Public unauthenticated endpoint returning sanitized form questions and rules by slug or version ID."
 )
-def get_public_form(
+async def get_public_form(
     slug: str = Path(..., description="Unique shareable form slug or version UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> PublicFormResponse:
     """
     Fetch public form schema by its unique URL slug.
     Validates form is published and not archived.
     """
-    return form_service.get_public_form_by_slug(db, slug)
+    return await form_service.get_public_form_by_slug(db, slug)
 
 
 @router.post(
@@ -60,11 +60,11 @@ def get_public_form(
     summary="Track public form session start (direct endpoint)",
     description="Creates an incomplete submission session with started_at timestamp."
 )
-def start_public_form_session(
+async def start_public_form_session(
     slug: str,
     request: Request,
-    db: Session = DatabaseSession,
-    current_user: Optional[User] = OptionalCurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> PublicStartResponse:
     """
     Record when a respondent opens a public form.
@@ -73,7 +73,7 @@ def start_public_form_session(
     user_agent = request.headers.get("user-agent")
     submitted_by_id = current_user.id if current_user else None
 
-    return form_service.start_public_session(
+    return await form_service.start_public_session(
         db=db,
         slug=slug,
         respondent_ip=client_ip,
@@ -96,12 +96,12 @@ def start_public_form_session(
     summary="Submit form responses (direct endpoint)",
     description="Validates mandatory questions and persists real respondent records into PostgreSQL submissions and response_values tables."
 )
-def submit_form_response(
+async def submit_form_response(
     slug: str,
     submission_in: PublicSubmissionCreate,
     request: Request,
-    db: Session = DatabaseSession,
-    current_user: Optional[User] = OptionalCurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> PublicSubmissionResponse:
     """
     Persist respondent answers to the active form version.
@@ -110,7 +110,7 @@ def submit_form_response(
     user_agent = request.headers.get("user-agent")
     submitted_by_id = current_user.id if current_user else None
 
-    return form_service.submit_public_response(
+    return await form_service.submit_public_response(
         db=db,
         slug=slug,
         submission_in=submission_in,

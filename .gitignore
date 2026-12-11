@@ -7,6 +7,12 @@
 .env.local
 .env.*.local
 *.env
+.dev.vars
+
+# Cloudflare Workers local state & bundle output
+.wrangler/
+.venv-workers/
+python_modules/
 
 # Python Bytecode & Cache
 __pycache__/
@@ -72,6 +78,9 @@ logs/
 # Uploads directory (never commit user uploads, keep empty directory)
 uploads/*
 !uploads/.gitkeep
+
+# Local Submission Screenshots
+submission_screenshots/
 
 # Explicitly Track Deliverables
 !.env.example

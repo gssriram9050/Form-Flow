@@ -15,6 +15,24 @@
 
 ---
 
+## Cloudflare Deployment (`cloudflare` branch)
+
+- **Live Deployment:** Pending deployment (URL will be added once live). The `main` branch remains the original PostgreSQL + SQLAlchemy version; `cloudflare` adapts only the hosting integration layer with zero UI or business-logic changes.
+- **Why Cloudflare Free Tier:** Always-online hosting with no payment card required, hard-capped free daily quotas (no surprise bills), and unlimited free static asset requests.
+
+| Component | Change on `cloudflare` | Reason |
+|---|---|---|
+| **Database** | Cloudflare D1 (`migrations/0001_init.sql`, `app/db/d1.py`) | Replaces PostgreSQL & SQLAlchemy ORM on Workers |
+| **File Storage** | Workers KV (`env.UPLOADS`) | Replaces local `uploads/` without requiring a card for R2 |
+| **Static Assets** | Workers Assets (`not_found_handling = "single-page-application"`) | Serves frontend SPA routes (`/app`, `/public/*`, `/favicon.ico`) directly at the edge |
+| **Password Hashing** | `PBKDF2-HMAC-SHA256` via WebCrypto in Pyodide (`app/core/security.py`) | Replaces native `bcrypt` C extension on Python Workers |
+| **Debug Guard** | `DEBUG = "false"` (`wrangler.toml`) | Disables local `dev_viewer` SQL inspection routes |
+| **Worker Packaging** | `pyproject.toml`, `wrangler.toml`, `app/worker.py` (removes `requirements.txt`) | Required pure-Python bundle config for `pywrangler` |
+
+- **Safeguards Added:** `run_worker_first` isolates frontend navigation/assets from the 100,000/day Worker quota; D1 bulk queries use `json_each(?)` to stay within the 100-bound-parameter cap; bindings/secrets (`DB`, `UPLOADS`, `ASSETS`, `SECRET_KEY`, `DEBUG`) are read per request via `request.scope["env"]`; frontend `fetch`/`XHR` error parsing handles offline states and Cloudflare `1027`/`1101`/`1102`/`1105` responses cleanly; daily Worker quotas reset at `00:00 UTC` while D1/KV data persists.
+
+---
+
 ## Core Features
 
 - 🧩 **Schema Builder & JSONB Validation** — Build forms dynamically with `text`, `email`, `number`, `date`, `dropdown`, `multi_checkbox`, `rating`, and `file_upload` fields, drag-and-drop ordering, and PostgreSQL JSONB constraint validation.

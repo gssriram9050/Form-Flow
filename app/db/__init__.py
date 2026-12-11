@@ -1,5 +1,4 @@
-"""Database module initialization."""
-from app.db.base import Base
-from app.db.session import engine, SessionLocal, get_db
+"""Database adapter package for Cloudflare D1."""
+from app.db.d1 import D1Database
 
-__all__ = ["Base", "engine", "SessionLocal", "get_db"]
+__all__ = ["D1Database"]

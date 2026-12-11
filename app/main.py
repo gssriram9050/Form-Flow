@@ -5,15 +5,14 @@ Initializes the FastAPI application, registers middleware (CORS), sets up lifecy
 mounts API routers, and defines the root welcoming endpoint.
 """
 import logging
-import os
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import HTMLResponse
 from app.core.config import settings
+from app.core.runtime_env import reset_request_env, set_request_env
 from app.api.v1.api import api_router
 
 logger = logging.getLogger("formflow")
@@ -23,8 +22,7 @@ logger = logging.getLogger("formflow")
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan manager for startup and shutdown logging."""
     logger.info("Starting %s (v%s) in %s mode", settings.APP_NAME, settings.APP_VERSION, settings.APP_ENV)
-    logger.info("PostgreSQL target: %s:%s/%s", settings.POSTGRES_SERVER, settings.POSTGRES_PORT, settings.POSTGRES_DB)
-    logger.info("Interactive documentation: http://%s:%s/docs", settings.HOST, settings.PORT)
+    logger.info("Database target: Cloudflare D1 (%s)", settings.DATABASE_NAME)
     yield
     logger.info("Shutting down %s cleanly", settings.APP_NAME)
 
@@ -957,37 +955,86 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount Web Application frontend if frontend directory exists
-frontend_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend")
-if os.path.exists(frontend_dir):
-    app.mount("/app", StaticFiles(directory=frontend_dir, html=True), name="frontend")
+
+@app.middleware("http")
+async def bind_worker_env_middleware(request: Request, call_next):
+    token = set_request_env(request.scope.get("env"))
+    try:
+        return await call_next(request)
+    finally:
+        reset_request_env(token)
+
+
+async def _fetch_static_asset(request: Request, asset_path: str) -> Response:
+    clean_path = "/" if asset_path in ("", "/", "/index.html") else (
+        asset_path if asset_path.startswith("/") else f"/{asset_path}"
+    )
+    env = request.scope.get("env")
+    assets = getattr(env, "ASSETS", None) if env is not None else None
+    if assets is None:
+        return Response(content="Static assets binding unavailable.", status_code=503)
+
+    resp = await assets.fetch(f"https://assets.local{clean_path}")
+    if resp.status in (301, 302, 307, 308):
+        loc = resp.headers.get("location")
+        if loc:
+            next_url = loc if str(loc).startswith("http") else f"https://assets.local{loc}"
+            resp = await assets.fetch(next_url)
+
+    arr_buf = await resp.arrayBuffer()
+    if isinstance(arr_buf, (bytes, bytearray)):
+        body = bytes(arr_buf)
+    elif hasattr(arr_buf, "to_bytes"):
+        body = arr_buf.to_bytes()
+    else:
+        import js
+
+        body = bytes(js.Uint8Array.new(arr_buf).to_py())
+
+    content_type = resp.headers.get("content-type")
+    if not content_type:
+        if clean_path == "/" or clean_path.endswith(".html"):
+            content_type = "text/html; charset=utf-8"
+        elif clean_path.endswith(".svg"):
+            content_type = "image/svg+xml"
+        else:
+            content_type = "application/octet-stream"
+
+    return Response(content=body, status_code=int(resp.status), media_type=content_type)
+
+
+@app.get("/app", include_in_schema=False)
+@app.get("/app/", include_in_schema=False)
+async def serve_app_root(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/")
+
+
+@app.get("/app/{asset_path:path}", include_in_schema=False)
+async def serve_app_asset(asset_path: str, request: Request) -> Response:
+    return await _fetch_static_asset(request, f"/{asset_path}")
 
 
 @app.get("/favicon.ico", include_in_schema=False)
-def serve_favicon():
+async def serve_favicon(request: Request) -> Response:
     """Serve the FormFlow SVG logo for browser favicon requests."""
-    logo_path = os.path.join(frontend_dir, "logo.svg")
-    if os.path.exists(logo_path):
-        return FileResponse(logo_path, media_type="image/svg+xml")
+    resp = await _fetch_static_asset(request, "/logo.svg")
+    if resp.status_code == 200:
+        return resp
     return Response(status_code=204)
 
 
 @app.get("/public/{slug}", include_in_schema=False)
-def serve_public_form_page(slug: str, request: Request):
+async def serve_public_form_page(slug: str, request: Request):
     """Serve the public form page for direct clean URLs, or JSON schema if requested by API clients."""
     accept = request.headers.get("accept", "")
     if "text/html" not in accept and "application/json" in accept:
-        from app.db.session import SessionLocal
+        from app.db.d1 import D1Database
         from app.services.form_service import form_service
-        db = SessionLocal()
-        try:
-            return form_service.get_public_form_by_slug(db, slug)
-        finally:
-            db.close()
-    index_path = os.path.join(frontend_dir, "index.html")
-    if os.path.exists(index_path):
-        return FileResponse(index_path)
-    return {"error": "Frontend not found"}
+
+        env = request.scope.get("env")
+        return await form_service.get_public_form_by_slug(D1Database(env.DB), slug)
+
+    return await _fetch_static_asset(request, "/")
 
 
 # Mount API v1 router under the configured prefix (e.g. /api/v1) and root fallback

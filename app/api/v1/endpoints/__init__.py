@@ -1,4 +1,4 @@
 """API v1 endpoints."""
-from app.api.v1.endpoints import health, dev_viewer
+from app.api.v1.endpoints import health, auth, forms, responses, public, files
 
-__all__ = ["health", "dev_viewer"]
+__all__ = ["health", "auth", "forms", "responses", "public", "files"]

@@ -1,14 +1,11 @@
 """
 Authentication API Endpoints.
-
-Handles user signup, credential signin (issuing JWT access tokens),
-and current profile introspection (/me).
 """
+from types import SimpleNamespace
 from fastapi import APIRouter, status
-from sqlalchemy.orm import Session
 
 from app.api.deps import DatabaseSession, CurrentUser
-from app.models.user import User
+from app.db.d1 import D1Database
 from app.schemas.user import UserCreate, UserLogin, UserResponse
 from app.schemas.token import Token
 from app.services.auth_service import auth_service
@@ -23,15 +20,12 @@ router = APIRouter(prefix="/auth", tags=["User Authentication"])
     summary="Register a new user",
     description="Accepts full name, unique email, and password to create a new user account."
 )
-def signup(
+async def signup(
     user_in: UserCreate,
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> UserResponse:
-    """
-    Register a new user account with hashed password credentials.
-    """
-    user = auth_service.signup(db, user_in)
-    return user
+    user = await auth_service.signup(db, user_in)
+    return UserResponse.model_validate(user)
 
 
 @router.post(
@@ -46,14 +40,11 @@ def signup(
     summary="Authenticate user credentials (alias)",
     description="Validates email and password credentials, returning a signed JWT bearer token and user details."
 )
-def signin(
+async def signin(
     credentials: UserLogin,
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> Token:
-    """
-    Authenticate user credentials and issue an access token.
-    """
-    access_token, user = auth_service.signin(db, credentials)
+    access_token, user = await auth_service.signin(db, credentials)
     return Token(
         access_token=access_token,
         token_type="bearer",
@@ -67,10 +58,7 @@ def signin(
     summary="Get current authenticated user profile",
     description="Returns the profile metadata of the currently signed-in user via Bearer token."
 )
-def get_me(
-    current_user: User = CurrentUser
+async def get_me(
+    current_user: SimpleNamespace = CurrentUser
 ) -> UserResponse:
-    """
-    Return currently authenticated user session details.
-    """
-    return current_user
+    return UserResponse.model_validate(current_user)

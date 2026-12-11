@@ -1,587 +1,532 @@
 """
-Milestone 3 Task 3: Response Export (CSV/JSON) & Response Management Service.
-
-Provides:
-- RFC-4180 CSV & structured JSON response exports using real form field labels
-- Single submission detail retrieval (GET /responses/{id})
-- Owner-verified bulk response deletion with PostgreSQL AuditLog recording
-- Form-level retention policy configuration & auto-archiving
+Milestone 3 Task 3: Export, Detail Inspection, Bulk Delete & Retention Service (D1).
 """
 import csv
 import io
 import json
 import uuid
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Optional, List, Dict, Any, Tuple
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import select, func
-from sqlalchemy.orm import Session, selectinload
 
-from app.models.form import Form
-from app.models.form_version import FormVersion
-from app.models.field import Field
-from app.models.submission import Submission
-from app.models.response_value import ResponseValue
-from app.models.uploaded_file import UploadedFile
-from app.models.audit_log import AuditLog
-from app.schemas.form import SubmissionFieldResponseItem
-from app.schemas.analytics import (
-    ResponseDetailResponse,
-    BulkDeleteResponsesResult,
-    RetentionPolicyResponse,
-    RetentionApplyResult,
+from app.db.d1 import (
+    D1Database,
+    form_from_row,
+    parse_uuid,
+    submission_from_row,
+    uploaded_file_from_row,
+    utcnow_iso,
 )
+from app.schemas.analytics import (
+    BulkDeleteResponsesResult,
+    ResponseDetailResponse,
+    RetentionApplyResult,
+    RetentionPolicyResponse,
+)
+from app.schemas.form import SubmissionFieldResponseItem
+from app.services.analytics_service import _assert_form_access, _extract_rv_value
+from app.services.form_service import get_form_or_404
 
 
-class ResponseManagementService:
-    """Business logic for Milestone 3 Task 3 response exports, inspection, deletion, and retention."""
+def _apply_status_clause(
+    clauses: List[str], status_filter: str, include_archived: bool
+) -> None:
+    clean = (status_filter or "completed").strip().lower()
+    if clean == "archived":
+        clauses.append("s.is_archived = 1")
+    else:
+        if not include_archived:
+            clauses.append("s.is_archived = 0")
+        if clean in ("completed", "submitted"):
+            clauses.append("s.status = 'submitted'")
+        elif clean in ("incomplete", "in_progress"):
+            clauses.append("s.status = 'in_progress'")
 
-    @staticmethod
-    def _authorize_owned_form(
-        db: Session,
-        form_id: uuid.UUID,
-        current_user: Any
-    ) -> Form:
-        """Verify form exists and belongs to the authenticated user (or superuser)."""
-        form = db.get(Form, form_id)
-        if not form:
+
+async def _load_export_dataset(
+    db: D1Database,
+    form_id: uuid.UUID,
+    current_user: Any,
+    version_id: Optional[uuid.UUID] = None,
+    include_archived: bool = False,
+    status_filter: str = "completed",
+) -> Tuple[Any, List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]], Dict[str, Any]]:
+    form = await get_form_or_404(db, form_id)
+    _assert_form_access(form, current_user)
+
+    ver_rows = await db.fetch_all(
+        "SELECT * FROM form_versions WHERE form_id = ? ORDER BY version_number DESC",
+        str(form.id),
+    )
+    if version_id is not None:
+        target_v = next((v for v in ver_rows if str(v["id"]) == str(version_id)), None)
+        if not target_v:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Form with ID '{form_id}' not found."
+                detail=f"Version '{version_id}' not found for form '{form_id}'.",
             )
+    else:
+        target_v = next((v for v in ver_rows if v.get("is_active")), ver_rows[0] if ver_rows else None)
 
-        if current_user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Authentication required to manage responses for this form."
+    header_fields: List[Dict[str, Any]] = []
+    if target_v:
+        header_fields = await db.fetch_all(
+            "SELECT * FROM fields WHERE form_version_id = ? ORDER BY order_index ASC, created_at ASC",
+            str(target_v["id"]),
+        )
+
+    clauses = ["fv.form_id = ?"]
+    params: List[Any] = [str(form.id)]
+    if version_id is not None:
+        clauses.append("s.form_version_id = ?")
+        params.append(str(version_id))
+    _apply_status_clause(clauses, status_filter, include_archived)
+
+    sub_rows = await db.fetch_all(
+        f"""
+        SELECT s.*, fv.version_number
+        FROM submissions s
+        JOIN form_versions fv ON fv.id = s.form_version_id
+        WHERE {" AND ".join(clauses)}
+        ORDER BY COALESCE(s.submitted_at, s.started_at, s.created_at) DESC
+        """,
+        *params,
+    )
+
+    if not sub_rows:
+        return form, header_fields, [], {}, {}
+
+    sub_ids = [str(r["id"]) for r in sub_rows]
+    rv_rows = await db.fetch_all(
+        """
+        SELECT rv.*, f.label AS field_label, f.name AS field_name, f.field_type AS field_type, f.order_index
+        FROM response_values rv
+        JOIN fields f ON f.id = rv.field_id
+        WHERE rv.submission_id IN (SELECT value FROM json_each(?))
+        ORDER BY f.order_index ASC
+        """,
+        json.dumps(sub_ids),
+    )
+    file_rows = await db.fetch_all(
+        """
+        SELECT * FROM uploaded_files
+        WHERE submission_id IN (SELECT value FROM json_each(?))
+        """,
+        json.dumps(sub_ids),
+    )
+    files_lookup: Dict[str, Any] = {}
+    for fr in file_rows:
+        f_ns = uploaded_file_from_row(fr)
+        files_lookup[str(f_ns.id)] = f_ns
+        files_lookup[f_ns.file_path] = f_ns
+        files_lookup[f_ns.stored_name] = f_ns
+
+    rv_by_sub: Dict[str, List[Dict[str, Any]]] = {}
+    for rv in rv_rows:
+        rv_by_sub.setdefault(str(rv["submission_id"]), []).append(rv)
+
+    return form, header_fields, sub_rows, rv_by_sub, files_lookup
+
+
+async def export_csv(
+    db: D1Database,
+    form_id: uuid.UUID,
+    current_user: Any,
+    version_id: Optional[uuid.UUID] = None,
+    include_archived: bool = False,
+    status_filter: str = "completed",
+) -> str:
+    form, header_fields, sub_rows, rv_by_sub, files_by_id = await _load_export_dataset(
+        db, form_id, current_user, version_id, include_archived, status_filter
+    )
+
+    seen_labels = {f["label"] for f in header_fields}
+    ordered_labels = [f["label"] for f in header_fields]
+    for rvs in rv_by_sub.values():
+        for rv in rvs:
+            lbl = rv["field_label"]
+            if lbl not in seen_labels:
+                seen_labels.add(lbl)
+                ordered_labels.append(lbl)
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(
+        [
+            "Response ID",
+            "Submitted At",
+            *ordered_labels,
+        ]
+    )
+
+    for s_row in sub_rows:
+        s_ns = submission_from_row(s_row)
+        label_values: Dict[str, str] = {}
+        for rv in rv_by_sub.get(str(s_ns.id), []):
+            val = _extract_rv_value(rv)
+            if rv["field_type"] == "file_upload" and rv.get("value_text"):
+                f_ns = files_by_id.get(str(rv["value_text"]))
+                val = f_ns.original_name if f_ns else rv["value_text"]
+            elif isinstance(val, list):
+                val = ", ".join(str(x) for x in val)
+            label_values[rv["field_label"]] = "" if val is None else str(val)
+
+        writer.writerow(
+            [
+                s_ns.response_id or str(s_ns.id),
+                s_ns.submitted_at.isoformat() if s_ns.submitted_at else "",
+                *[label_values.get(lbl, "") for lbl in ordered_labels],
+            ]
+        )
+
+    return output.getvalue()
+
+
+async def export_json(
+    db: D1Database,
+    form_id: uuid.UUID,
+    current_user: Any,
+    version_id: Optional[uuid.UUID] = None,
+    include_archived: bool = False,
+    status_filter: str = "completed",
+) -> str:
+    form, _, sub_rows, rv_by_sub, files_by_id = await _load_export_dataset(
+        db, form_id, current_user, version_id, include_archived, status_filter
+    )
+
+    exported_items: List[Dict[str, Any]] = []
+    for s_row in sub_rows:
+        s_ns = submission_from_row(s_row)
+        item_dict: Dict[str, Any] = {
+            "response_id": s_ns.response_id or str(s_ns.id),
+            "submission_id": str(s_ns.id),
+            "version_number": int(s_row["version_number"]),
+            "status": s_ns.status,
+            "submitted_at": s_ns.submitted_at.isoformat() if s_ns.submitted_at else None,
+        }
+        for rv in rv_by_sub.get(str(s_ns.id), []):
+            val = _extract_rv_value(rv)
+            if rv["field_type"] == "file_upload" and rv.get("value_text"):
+                f_ns = files_by_id.get(str(rv["value_text"]))
+                if f_ns:
+                    val = f_ns.original_name
+            item_dict[rv["field_label"]] = val
+
+        exported_items.append(item_dict)
+
+    return json.dumps(exported_items, indent=2, default=str)
+
+
+async def get_response_detail(
+    db: D1Database, response_identifier: str, current_user: Any
+) -> ResponseDetailResponse:
+    row = await db.fetch_one(
+        """
+        SELECT s.*, fv.version_number, fv.form_id AS parent_form_id,
+               f.title AS parent_form_title, f.owner_id AS parent_owner_id,
+               f.status AS parent_form_status, f.is_active AS parent_form_is_active,
+               f.retention_days AS parent_retention_days,
+               f.created_at AS parent_created_at, f.updated_at AS parent_updated_at
+        FROM submissions s
+        JOIN form_versions fv ON fv.id = s.form_version_id
+        JOIN forms f ON f.id = fv.form_id
+        WHERE s.id = ? OR s.response_id = ?
+        LIMIT 1
+        """,
+        str(response_identifier),
+        str(response_identifier),
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Response '{response_identifier}' not found.",
+        )
+
+    form_ns = form_from_row(
+        {
+            "id": row["parent_form_id"],
+            "title": row["parent_form_title"],
+            "owner_id": row.get("parent_owner_id"),
+            "status": row["parent_form_status"],
+            "is_active": row.get("parent_form_is_active", 1),
+            "retention_days": row.get("parent_retention_days", 90),
+            "created_at": row["parent_created_at"],
+            "updated_at": row["parent_updated_at"],
+        }
+    )
+    _assert_form_access(form_ns, current_user)
+
+    s_ns = submission_from_row(row)
+    rv_rows = await db.fetch_all(
+        """
+        SELECT rv.*, f.label AS field_label, f.field_type AS field_type, f.order_index
+        FROM response_values rv
+        JOIN fields f ON f.id = rv.field_id
+        WHERE rv.submission_id = ?
+        ORDER BY f.order_index ASC
+        """,
+        str(s_ns.id),
+    )
+    file_rows = await db.fetch_all(
+        "SELECT * FROM uploaded_files WHERE submission_id = ?",
+        str(s_ns.id),
+    )
+    files_lookup: Dict[str, Any] = {}
+    for fr in file_rows:
+        f_ns = uploaded_file_from_row(fr)
+        files_lookup[str(f_ns.id)] = f_ns
+        files_lookup[f_ns.file_path] = f_ns
+        files_lookup[f_ns.stored_name] = f_ns
+
+    responses_list: List[SubmissionFieldResponseItem] = []
+    answers_dict: Dict[str, Any] = {}
+    for rv in rv_rows:
+        val = _extract_rv_value(rv)
+        file_id = None
+        file_name = None
+        file_size = None
+        if rv["field_type"] == "file_upload" and rv.get("value_text"):
+            f_ns = files_lookup.get(str(rv["value_text"]))
+            if f_ns:
+                file_id = f_ns.id
+                file_name = f_ns.original_name
+                file_size = f_ns.file_size
+
+        responses_list.append(
+            SubmissionFieldResponseItem(
+                field_id=parse_uuid(rv["field_id"]),
+                label=rv["field_label"],
+                field_type=rv["field_type"],
+                value=val,
+                file_id=file_id,
+                file_name=file_name,
+                file_size=file_size,
             )
+        )
+        answers_dict[rv["field_label"]] = val
 
+    return ResponseDetailResponse(
+        id=s_ns.id,
+        submission_id=s_ns.id,
+        form_id=form_ns.id,
+        form_title=form_ns.title,
+        response_id=s_ns.response_id or str(s_ns.id),
+        version_id=s_ns.form_version_id,
+        version_number=int(row["version_number"]),
+        status=s_ns.status,
+        is_archived=s_ns.is_archived,
+        archived_at=s_ns.archived_at,
+        started_at=s_ns.started_at,
+        submitted_at=s_ns.submitted_at,
+        completion_time_seconds=s_ns.completion_time_seconds,
+        respondent_ip=s_ns.respondent_ip,
+        responses=responses_list,
+        answers=answers_dict,
+    )
+
+
+async def bulk_delete_responses(
+    db: D1Database,
+    response_ids: List[uuid.UUID],
+    current_user: Any,
+    form_id: Optional[uuid.UUID] = None,
+) -> BulkDeleteResponsesResult:
+    if not response_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No response IDs supplied for deletion.",
+        )
+
+    if form_id is not None:
+        form = await get_form_or_404(db, form_id)
+        _assert_form_access(form, current_user)
+
+    target_strs = [str(rid) for rid in response_ids]
+    rows = await db.fetch_all(
+        """
+        SELECT s.id, fv.form_id, f.owner_id
+        FROM submissions s
+        JOIN form_versions fv ON fv.id = s.form_version_id
+        JOIN forms f ON f.id = fv.form_id
+        WHERE s.id IN (SELECT value FROM json_each(?))
+        """,
+        json.dumps(target_strs),
+    )
+
+    if form_id is not None:
+        rows = [r for r in rows if str(r["form_id"]) == str(form_id)]
+
+    for r in rows:
+        owner_uuid = parse_uuid(r.get("owner_id"))
         if (
-            form.created_by is not None
-            and form.created_by != current_user.id
-            and not getattr(current_user, "is_superuser", False)
+            current_user is not None
+            and owner_uuid is not None
+            and owner_uuid != current_user.id
+            and not getattr(current_user, "is_admin", False)
         ):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have permission to manage responses for this form."
+                detail="You do not have permission to delete one or more selected responses.",
             )
-        return form
 
-    @staticmethod
-    def _collect_export_dataset(
-        db: Session,
-        form: Form,
-        version_id: Optional[uuid.UUID] = None,
-        include_archived: bool = False,
-        status_filter: Optional[str] = "completed"
-    ) -> Tuple[List[Field], List[Dict[str, Any]]]:
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No matching responses found for deletion.",
+        )
+
+    deleted_id_strs = [str(r["id"]) for r in rows]
+    deleted_uuids = [uuid.UUID(sid) for sid in deleted_id_strs]
+    ids_json = json.dumps(deleted_id_strs)
+    resolved_form_id = str(form_id) if form_id else str(rows[0]["form_id"])
+    audit_id = str(uuid.uuid4())
+    now = utcnow_iso()
+
+    await db.batch(
+        [
+            (
+                "UPDATE uploaded_files SET submission_id = NULL, updated_at = ? WHERE submission_id IN (SELECT value FROM json_each(?))",
+                (now, ids_json),
+            ),
+            (
+                "DELETE FROM response_values WHERE submission_id IN (SELECT value FROM json_each(?))",
+                (ids_json,),
+            ),
+            (
+                "DELETE FROM submissions WHERE id IN (SELECT value FROM json_each(?))",
+                (ids_json,),
+            ),
+            (
+                """
+                INSERT INTO audit_logs (
+                    id, user_id, form_id, action, target_ids, details, created_at, updated_at
+                ) VALUES (?, ?, ?, 'bulk_delete_responses', ?, ?, ?, ?)
+                """,
+                (
+                    audit_id,
+                    str(current_user.id) if current_user else None,
+                    resolved_form_id,
+                    ids_json,
+                    f"Bulk deleted {len(deleted_uuids)} response(s).",
+                    now,
+                    now,
+                ),
+            ),
+        ]
+    )
+
+    return BulkDeleteResponsesResult(
+        deleted_count=len(deleted_uuids),
+        deleted_ids=deleted_uuids,
+        audit_log_id=uuid.UUID(audit_id),
+        message=f"Successfully deleted {len(deleted_uuids)} response(s).",
+    )
+
+
+async def update_retention_policy(
+    db: D1Database,
+    form_id: uuid.UUID,
+    retention_days: int,
+    current_user: Any,
+) -> RetentionPolicyResponse:
+    form = await get_form_or_404(db, form_id)
+    _assert_form_access(form, current_user)
+
+    now = utcnow_iso()
+    await db.execute(
+        "UPDATE forms SET retention_days = ?, updated_at = ? WHERE id = ?",
+        retention_days,
+        now,
+        str(form.id),
+    )
+
+    return RetentionPolicyResponse(
+        form_id=form.id,
+        retention_days=retention_days,
+        message=f"Retention policy updated to {retention_days} days.",
+    )
+
+
+async def apply_retention_policy(
+    db: D1Database,
+    form_id: uuid.UUID,
+    current_user: Any,
+    override_days: Optional[int] = None,
+) -> RetentionApplyResult:
+    form = await get_form_or_404(db, form_id)
+    _assert_form_access(form, current_user)
+
+    effective_days = override_days if override_days is not None else (form.retention_days or 90)
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=effective_days)).isoformat()
+
+    stale_rows = await db.fetch_all(
         """
-        Gather ordered unique fields and structured response rows for CSV/JSON export.
-        """
-        versions = list(
-            db.execute(
-                select(FormVersion)
-                .where(FormVersion.form_id == form.id)
-                .order_by(FormVersion.version_number.desc())
-            ).scalars().all()
-        )
-        version_map = {v.id: v for v in versions}
+        SELECT s.id
+        FROM submissions s
+        JOIN form_versions fv ON fv.id = s.form_version_id
+        WHERE fv.form_id = ?
+          AND s.is_archived = 0
+          AND COALESCE(s.submitted_at, s.created_at) <= ?
+        """,
+        str(form.id),
+        cutoff_iso,
+    )
 
-        if version_id is not None:
-            if version_id not in version_map:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Version '{version_id}' does not belong to form '{form.id}'."
-                )
-            target_version_ids = [version_id]
-        else:
-            target_version_ids = [v.id for v in versions]
+    archived_id_strs = [str(r["id"]) for r in stale_rows]
+    archived_uuids = [uuid.UUID(sid) for sid in archived_id_strs]
+    audit_uuid: Optional[uuid.UUID] = None
 
-        if not target_version_ids:
-            return [], []
-
-        all_fields = list(
-            db.execute(
-                select(Field)
-                .where(Field.form_version_id.in_(target_version_ids))
-                .order_by(Field.order_index.asc())
-            ).scalars().all()
-        )
-        field_by_id = {f.id: f for f in all_fields}
-
-        # Deduplicate fields cleanly across versions, prioritizing active/latest version ordering
-        version_rank = {v.id: idx for idx, v in enumerate(versions)}
-        sorted_fields = sorted(
-            all_fields,
-            key=lambda f: (version_rank.get(f.form_version_id, 999), f.order_index)
-        )
-        seen_labels = set()
-        ordered_fields: List[Field] = []
-        for f in sorted_fields:
-            lbl_key = f.label.strip()
-            if lbl_key not in seen_labels:
-                seen_labels.add(lbl_key)
-                ordered_fields.append(f)
-        ordered_fields.sort(key=lambda f: f.order_index)
-
-        # Query matching submissions
-        effective_ts = func.coalesce(Submission.submitted_at, Submission.started_at, Submission.created_at)
-        stmt = select(Submission).where(Submission.form_version_id.in_(target_version_ids))
-        if not include_archived:
-            stmt = stmt.where(Submission.is_archived.is_(False))
-
-        clean_status = (status_filter or "completed").strip().lower()
-        if clean_status in ("completed", "submitted"):
-            stmt = stmt.where(Submission.status == "submitted")
-        elif clean_status in ("incomplete", "started", "in_progress"):
-            stmt = stmt.where(Submission.status.in_(("incomplete", "started", "in_progress")))
-
-        subs = list(db.execute(stmt.order_by(effective_ts.desc())).scalars().all())
-        sub_ids = [s.id for s in subs]
-
-        rv_by_sub: Dict[uuid.UUID, List[ResponseValue]] = defaultdict(list)
-        if sub_ids:
-            rvs = list(
-                db.execute(
-                    select(ResponseValue).where(ResponseValue.submission_id.in_(sub_ids))
-                ).scalars().all()
-            )
-            for rv in rvs:
-                rv_by_sub[rv.submission_id].append(rv)
-
-        rows: List[Dict[str, Any]] = []
-        for sub in subs:
-            ver = version_map.get(sub.form_version_id)
-            answers_by_label: Dict[str, Any] = {}
-            for rv in rv_by_sub.get(sub.id, []):
-                f_obj = field_by_id.get(rv.field_id)
-                if not f_obj:
-                    continue
-                val: Any = rv.value_text
-                if rv.value_json is not None:
-                    val = rv.value_json
-                elif rv.value_number is not None:
-                    num = float(rv.value_number)
-                    val = int(num) if num.is_integer() else num
-                answers_by_label[f_obj.label.strip()] = val
-
-            ts_val = sub.submitted_at or sub.started_at or sub.created_at
-            rows.append({
-                "response_id": sub.response_id or f"RESP-{str(sub.id)[:6].upper()}",
-                "submitted_at": ts_val.isoformat() if ts_val else None,
-                "version_number": ver.version_number if ver else 1,
-                "status": sub.status,
-                "answers": answers_by_label,
-            })
-
-        return ordered_fields, rows
-
-    def export_csv(
-        self,
-        db: Session,
-        form_id: uuid.UUID,
-        current_user: Any,
-        version_id: Optional[uuid.UUID] = None,
-        include_archived: bool = False,
-        status_filter: Optional[str] = "completed"
-    ) -> str:
-        """Build an RFC-4180 CSV export string using the form's actual field labels as headers."""
-        form = self._authorize_owned_form(db, form_id, current_user)
-        ordered_fields, rows = self._collect_export_dataset(
-            db=db,
-            form=form,
-            version_id=version_id,
-            include_archived=include_archived,
-            status_filter=status_filter,
+    if archived_id_strs:
+        ids_json = json.dumps(archived_id_strs)
+        audit_id = str(uuid.uuid4())
+        audit_uuid = uuid.UUID(audit_id)
+        now = utcnow_iso()
+        await db.batch(
+            [
+                (
+                    """
+                    UPDATE submissions
+                    SET is_archived = 1, archived_at = ?, updated_at = ?
+                    WHERE id IN (SELECT value FROM json_each(?))
+                    """,
+                    (now, now, ids_json),
+                ),
+                (
+                    """
+                    INSERT INTO audit_logs (
+                        id, user_id, form_id, action, target_ids, details, created_at, updated_at
+                    ) VALUES (?, ?, ?, 'apply_retention_policy', ?, ?, ?, ?)
+                    """,
+                    (
+                        audit_id,
+                        str(current_user.id) if current_user else None,
+                        str(form.id),
+                        ids_json,
+                        f"Auto-archived {len(archived_uuids)} response(s) older than {effective_days} days.",
+                        now,
+                        now,
+                    ),
+                ),
+            ]
         )
 
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        headers = ["Response ID", "Submitted At"] + [f.label for f in ordered_fields]
-        writer.writerow(headers)
-
-        for row in rows:
-            cells = []
-            for f in ordered_fields:
-                val = row["answers"].get(f.label.strip())
-                if val is None:
-                    cells.append("")
-                elif isinstance(val, list):
-                    cells.append(", ".join(str(item) for item in val))
-                else:
-                    cells.append(str(val))
-            writer.writerow([row["response_id"], row["submitted_at"] or "", *cells])
-
-        return buf.getvalue()
-
-    def export_json(
-        self,
-        db: Session,
-        form_id: uuid.UUID,
-        current_user: Any,
-        version_id: Optional[uuid.UUID] = None,
-        include_archived: bool = False,
-        status_filter: Optional[str] = "completed"
-    ) -> str:
-        """Build a clean JSON export payload containing response_id, submitted_at, and field answers."""
-        form = self._authorize_owned_form(db, form_id, current_user)
-        ordered_fields, rows = self._collect_export_dataset(
-            db=db,
-            form=form,
-            version_id=version_id,
-            include_archived=include_archived,
-            status_filter=status_filter,
-        )
-
-        payload: List[Dict[str, Any]] = []
-        for row in rows:
-            item: Dict[str, Any] = {
-                "response_id": row["response_id"],
-                "submitted_at": row["submitted_at"],
-                "version_number": row["version_number"],
-            }
-            for f in ordered_fields:
-                item[f.label] = row["answers"].get(f.label.strip())
-            payload.append(item)
-
-        return json.dumps(payload, indent=2, default=str)
-
-    def get_response_detail(
-        self,
-        db: Session,
-        response_identifier: str,
-        current_user: Any
-    ) -> ResponseDetailResponse:
-        """Fetch complete metadata and all submitted field answers for a single response."""
-        sub: Optional[Submission] = None
-        try:
-            sub_uuid = uuid.UUID(str(response_identifier).strip())
-            sub = db.get(Submission, sub_uuid)
-        except ValueError:
-            sub = db.execute(
-                select(Submission).where(Submission.response_id == str(response_identifier).strip())
-            ).scalar_one_or_none()
-
-        if not sub:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Response '{response_identifier}' not found."
-            )
-
-        version = db.get(FormVersion, sub.form_version_id)
-        if not version:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Form version not found.")
-
-        form = self._authorize_owned_form(db, version.form_id, current_user)
-
-        fields = list(
-            db.execute(
-                select(Field)
-                .where(Field.form_version_id == version.id)
-                .options(selectinload(Field.options))
-                .order_by(Field.order_index.asc())
-            ).scalars().all()
-        )
-        field_map = {f.id: f for f in fields}
-
-        rvs = list(
-            db.execute(
-                select(ResponseValue).where(ResponseValue.submission_id == sub.id)
-            ).scalars().all()
-        )
-        rv_by_field = {rv.field_id: rv for rv in rvs}
-
-        up_files = (
-            db.query(UploadedFile)
-            .filter((UploadedFile.form_id == form.id) | (UploadedFile.submission_id == sub.id))
-            .all()
-        )
-        file_by_name = {uf.stored_name: uf for uf in up_files}
-        file_by_path = {uf.file_path: uf for uf in up_files}
-
-        ordered_answers: List[SubmissionFieldResponseItem] = []
-        answers_map: Dict[str, Any] = {}
-
-        # Emit fields in form schema order first, then any orphan historical values
-        seen_field_ids = set()
-        for f in fields:
-            seen_field_ids.add(f.id)
-            rv = rv_by_field.get(f.id)
-            val: Any = None
-            if rv is not None:
-                val = rv.value_text
-                if rv.value_json is not None:
-                    val = rv.value_json
-                elif rv.value_number is not None:
-                    num = float(rv.value_number)
-                    val = int(num) if num.is_integer() else num
-
-            file_id = None
-            file_name = None
-            file_size = None
-            if val is not None and (f.field_type == "file_upload" or (isinstance(val, str) and ("uploads/" in val or "_" in val))):
-                stored_key = str(val).replace("uploads/", "").strip()
-                matched = file_by_name.get(stored_key) or file_by_path.get(str(val))
-                if matched:
-                    file_id = matched.id
-                    file_name = matched.original_name
-                    file_size = matched.file_size
-
-            ordered_answers.append(
-                SubmissionFieldResponseItem(
-                    field_id=f.id,
-                    label=f.label,
-                    field_type=f.field_type,
-                    value=val,
-                    file_id=file_id,
-                    file_name=file_name,
-                    file_size=file_size,
-                )
-            )
-            answers_map[f.label] = val
-
-        for rv in rvs:
-            if rv.field_id in seen_field_ids:
-                continue
-            f_obj = field_map.get(rv.field_id)
-            f_label = f_obj.label if f_obj else f"Field {str(rv.field_id)[:6]}"
-            val = rv.value_json if rv.value_json is not None else (
-                float(rv.value_number) if rv.value_number is not None else rv.value_text
-            )
-            ordered_answers.append(
-                SubmissionFieldResponseItem(
-                    field_id=rv.field_id,
-                    label=f_label,
-                    field_type=f_obj.field_type if f_obj else "text",
-                    value=val,
-                )
-            )
-            answers_map[f_label] = val
-
-        return ResponseDetailResponse(
-            id=sub.id,
-            submission_id=sub.id,
-            form_id=form.id,
-            form_title=form.title,
-            response_id=sub.response_id or f"RESP-{str(sub.id)[:6].upper()}",
-            version_id=sub.form_version_id,
-            version_number=version.version_number,
-            status=sub.status,
-            is_archived=bool(sub.is_archived),
-            archived_at=sub.archived_at,
-            started_at=sub.started_at,
-            submitted_at=sub.submitted_at,
-            completion_time_seconds=sub.completion_time_seconds,
-            respondent_ip=sub.respondent_ip,
-            responses=ordered_answers,
-            answers=answers_map,
-        )
-
-    def bulk_delete_responses(
-        self,
-        db: Session,
-        response_ids: List[uuid.UUID],
-        current_user: Any,
-        form_id: Optional[uuid.UUID] = None
-    ) -> BulkDeleteResponsesResult:
-        """
-        Delete multiple selected responses belonging to forms owned by current_user
-        and persist an audit log record in `audit_logs`.
-        """
-        if current_user is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Authentication required to delete responses."
-            )
-
-        unique_ids = list(dict.fromkeys(response_ids))
-        if not unique_ids:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="At least one response_id must be provided."
-            )
-
-        if form_id is not None:
-            self._authorize_owned_form(db, form_id, current_user)
-
-        subs = list(
-            db.execute(
-                select(Submission).where(Submission.id.in_(unique_ids))
-            ).scalars().all()
-        )
-        found_map = {s.id: s for s in subs}
-        missing = [str(rid) for rid in unique_ids if rid not in found_map]
-        if missing:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Response(s) not found: {', '.join(missing)}"
-            )
-
-        version_ids = list({s.form_version_id for s in subs})
-        versions = {
-            v.id: v
-            for v in db.execute(select(FormVersion).where(FormVersion.id.in_(version_ids))).scalars().all()
-        }
-        subs_by_form: Dict[uuid.UUID, List[Submission]] = defaultdict(list)
-
-        for sub in subs:
-            ver = versions.get(sub.form_version_id)
-            if not ver:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parent form version missing.")
-            if form_id is not None and ver.form_id != form_id:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Response '{sub.id}' does not belong to form '{form_id}'."
-                )
-            self._authorize_owned_form(db, ver.form_id, current_user)
-            subs_by_form[ver.form_id].append(sub)
-
-        # Preserve uploaded_files metadata safely by detaching submission FK before delete
-        db.query(UploadedFile).filter(UploadedFile.submission_id.in_(unique_ids)).update(
-            {UploadedFile.submission_id: None},
-            synchronize_session=False
-        )
-
-        created_logs: List[AuditLog] = []
-        for f_id, f_subs in subs_by_form.items():
-            codes = [s.response_id or str(s.id) for s in f_subs]
-            target_str_ids = [str(s.id) for s in f_subs]
-            audit_entry = AuditLog(
-                user_id=current_user.id,
-                form_id=f_id,
-                action="BULK_DELETE_RESPONSES",
-                target_ids=target_str_ids,
-                details=f"Deleted {len(f_subs)} response(s): {', '.join(codes)}"
-            )
-            db.add(audit_entry)
-            created_logs.append(audit_entry)
-
-        for sub in subs:
-            db.delete(sub)
-
-        db.commit()
-        for entry in created_logs:
-            db.refresh(entry)
-
-        return BulkDeleteResponsesResult(
-            deleted_count=len(subs),
-            deleted_ids=[s.id for s in subs],
-            audit_log_id=created_logs[0].id,
-            message=f"Successfully deleted {len(subs)} response(s) and recorded audit log."
-        )
-
-    def update_retention_policy(
-        self,
-        db: Session,
-        form_id: uuid.UUID,
-        retention_days: int,
-        current_user: Any
-    ) -> RetentionPolicyResponse:
-        """Save the auto-archive retention window (in days) on a form and log the change."""
-        form = self._authorize_owned_form(db, form_id, current_user)
-        form.retention_days = retention_days
-
-        audit_entry = AuditLog(
-            user_id=current_user.id,
-            form_id=form.id,
-            action="RETENTION_POLICY_UPDATED",
-            target_ids=[str(form.id)],
-            details=f"Updated auto-archive retention policy to {retention_days} days."
-        )
-        db.add(audit_entry)
-        db.commit()
-        db.refresh(form)
-
-        return RetentionPolicyResponse(
-            form_id=form.id,
-            retention_days=form.retention_days or retention_days,
-            message=f"Retention policy saved ({retention_days} days)."
-        )
-
-    def apply_retention_policy(
-        self,
-        db: Session,
-        form_id: uuid.UUID,
-        current_user: Any,
-        override_days: Optional[int] = None
-    ) -> RetentionApplyResult:
-        """
-        Auto-archive non-archived responses older than `retention_days` on the form
-        and record an audit log entry in `audit_logs`.
-        """
-        form = self._authorize_owned_form(db, form_id, current_user)
-        days = override_days if override_days is not None else (form.retention_days or 90)
-        if override_days is not None and override_days != form.retention_days:
-            form.retention_days = override_days
-
-        version_ids = list(
-            db.execute(
-                select(FormVersion.id).where(FormVersion.form_id == form.id)
-            ).scalars().all()
-        )
-        if not version_ids:
-            db.commit()
-            return RetentionApplyResult(
-                form_id=form.id,
-                retention_days=days,
-                archived_count=0,
-                archived_ids=[],
-                audit_log_id=None,
-                message=f"No responses older than {days} days found to archive."
-            )
-
-        now = datetime.now(timezone.utc)
-        cutoff = now - timedelta(days=days)
-        effective_ts = func.coalesce(Submission.submitted_at, Submission.started_at, Submission.created_at)
-
-        candidates = list(
-            db.execute(
-                select(Submission).where(
-                    Submission.form_version_id.in_(version_ids),
-                    Submission.is_archived.is_(False),
-                    effective_ts < cutoff
-                )
-            ).scalars().all()
-        )
-
-        archived_ids: List[uuid.UUID] = []
-        codes: List[str] = []
-        for sub in candidates:
-            sub.is_archived = True
-            sub.archived_at = now
-            archived_ids.append(sub.id)
-            codes.append(sub.response_id or str(sub.id))
-
-        audit_log_id: Optional[uuid.UUID] = None
-        if archived_ids:
-            audit_entry = AuditLog(
-                user_id=current_user.id,
-                form_id=form.id,
-                action="AUTO_ARCHIVE_RETENTION",
-                target_ids=[str(sid) for sid in archived_ids],
-                details=f"Auto-archived {len(archived_ids)} response(s) older than {days} days: {', '.join(codes)}"
-            )
-            db.add(audit_entry)
-            db.commit()
-            db.refresh(audit_entry)
-            audit_log_id = audit_entry.id
-        else:
-            db.commit()
-
-        return RetentionApplyResult(
-            form_id=form.id,
-            retention_days=days,
-            archived_count=len(archived_ids),
-            archived_ids=archived_ids,
-            audit_log_id=audit_log_id,
-            message=(
-                f"Archived {len(archived_ids)} response(s) older than {days} days."
-                if archived_ids
-                else f"No active responses older than {days} days matched retention archival."
-            )
-        )
+    return RetentionApplyResult(
+        form_id=form.id,
+        retention_days=effective_days,
+        archived_count=len(archived_uuids),
+        archived_ids=archived_uuids,
+        audit_log_id=audit_uuid,
+        message=f"Archived {len(archived_uuids)} response(s) older than {effective_days} days.",
+    )
 
 
-response_management_service = ResponseManagementService()
+response_management_service = SimpleNamespace(
+    export_csv=export_csv,
+    export_json=export_json,
+    get_response_detail=get_response_detail,
+    bulk_delete_responses=bulk_delete_responses,
+    update_retention_policy=update_retention_policy,
+    apply_retention_policy=apply_retention_policy,
+)

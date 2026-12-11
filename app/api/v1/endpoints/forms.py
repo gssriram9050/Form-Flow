@@ -4,10 +4,10 @@ Form Management and Versioning API Endpoints.
 import uuid
 from typing import Optional, List
 from fastapi import APIRouter, status, Query, Path
-from sqlalchemy.orm import Session
+from types import SimpleNamespace
+from app.db.d1 import D1Database
 
 from app.api.deps import DatabaseSession, OptionalCurrentUser
-from app.models.user import User
 from app.schemas.form import (
     FormCreate,
     FormUpdate,
@@ -44,16 +44,16 @@ router = APIRouter(tags=["Form Management & Versioning"])
     summary="Create a new form",
     description="Accepts title and description, creates a form in 'draft' status, and initializes version 1."
 )
-def create_form(
+async def create_form(
     form_in: FormCreate,
-    db: Session = DatabaseSession,
-    current_user: Optional[User] = OptionalCurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> FormResponse:
     """
     Create a new master form record.
     """
     owner_id = current_user.id if current_user else None
-    form = form_service.create_form(db, form_in, owner_id=owner_id)
+    form = await form_service.create_form(db, form_in, owner_id=owner_id)
     return FormResponse.model_validate(form)
 
 
@@ -66,17 +66,17 @@ def create_form(
     summary="List all forms",
     description="Returns all forms created by user with search and draft/published/archived filtering."
 )
-def list_forms(
-    db: Session = DatabaseSession,
+async def list_forms(
+    db: D1Database = DatabaseSession,
     search: Optional[str] = Query(None, description="Search term matching title or description"),
     status: Optional[str] = Query(None, description="Filter by status: draft, published, archived"),
-    current_user: Optional[User] = OptionalCurrentUser
+    current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> List[FormResponse]:
     """
     Retrieve list of forms.
     """
     owner_id = current_user.id if current_user else None
-    return form_service.list_forms(db, owner_id=owner_id, search=search, status_filter=status)
+    return await form_service.list_forms(db, owner_id=owner_id, search=search, status_filter=status)
 
 
 # -----------------------------------------------------------------------------
@@ -88,14 +88,14 @@ def list_forms(
     summary="Get complete form schema",
     description="Fetches form details along with all associated question fields, options, and active version metadata."
 )
-def get_form(
+async def get_form(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FormDetailResponse:
     """
     Fetch comprehensive form schema with all fields.
     """
-    return form_service.get_form_schema(db, id)
+    return await form_service.get_form_schema(db, id)
 
 
 # -----------------------------------------------------------------------------
@@ -107,15 +107,15 @@ def get_form(
     summary="Update form title/description",
     description="Updates form metadata. Business rule: Only allowed if form status is 'draft'."
 )
-def update_form(
+async def update_form(
     form_in: FormUpdate,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FormResponse:
     """
     Update a draft form's title or description.
     """
-    updated_form = form_service.update_form(db, id, form_in)
+    updated_form = await form_service.update_form(db, id, form_in)
     return FormResponse.model_validate(updated_form)
 
 
@@ -128,14 +128,14 @@ def update_form(
     summary="Archive a form",
     description="Changes form status to 'archived'. Archived forms reject any new submissions."
 )
-def archive_form(
+async def archive_form(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FormResponse:
     """
     Archive form to disable future editing and response collection.
     """
-    archived_form = form_service.archive_form(db, id)
+    archived_form = await form_service.archive_form(db, id)
     return FormResponse.model_validate(archived_form)
 
 
@@ -149,15 +149,15 @@ def archive_form(
     summary="Add a field to form",
     description="Adds a new question field, saving field type, display order, and validation constraints (JSONB)."
 )
-def add_field(
+async def add_field(
     field_in: FieldCreate,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FieldResponse:
     """
     Append a new question field to a draft form version.
     """
-    return form_service.add_field(db, id, field_in)
+    return await form_service.add_field(db, id, field_in)
 
 
 # -----------------------------------------------------------------------------
@@ -169,15 +169,15 @@ def add_field(
     summary="Update an existing field",
     description="Updates question label, placeholder, options, required toggle, and validation rules."
 )
-def update_field(
+async def update_field(
     field_in: FieldUpdate,
     id: uuid.UUID = Path(..., description="Unique Field UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FieldResponse:
     """
     Update field definition and options.
     """
-    return form_service.update_field(db, id, field_in)
+    return await form_service.update_field(db, id, field_in)
 
 
 # -----------------------------------------------------------------------------
@@ -188,14 +188,14 @@ def update_field(
     summary="Remove a field from form",
     description="Deletes a field from a draft form. Cascades deletion to options if dropdown/checkbox."
 )
-def remove_field(
+async def remove_field(
     id: uuid.UUID = Path(..., description="Unique Field UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> dict:
     """
     Remove field definition and cascade-delete options.
     """
-    return form_service.remove_field(db, id)
+    return await form_service.remove_field(db, id)
 
 
 # Also support nested URL route /forms/{form_id}/fields/{field_id} for frontend convenience
@@ -204,12 +204,12 @@ def remove_field(
     summary="Remove field via nested route",
     include_in_schema=False
 )
-def remove_field_nested(
+async def remove_field_nested(
     field_id: uuid.UUID,
     form_id: uuid.UUID,
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> dict:
-    return form_service.remove_field(db, field_id)
+    return await form_service.remove_field(db, field_id)
 
 
 # -----------------------------------------------------------------------------
@@ -221,15 +221,15 @@ def remove_field_nested(
     summary="Reorder fields sequence",
     description="Accepts a new field sequence, updates display_order / order_index values, and returns the updated schema."
 )
-def reorder_fields(
+async def reorder_fields(
     reorder_in: FieldReorderRequest,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FormDetailResponse:
     """
     Update questions display order.
     """
-    return form_service.reorder_fields(db, id, reorder_in)
+    return await form_service.reorder_fields(db, id, reorder_in)
 
 
 # -----------------------------------------------------------------------------
@@ -242,13 +242,13 @@ def reorder_fields(
     summary="Add a conditional rule to a form",
     description="Saves a conditional logic dependency rule on the draft form version."
 )
-def create_conditional_rule(
+async def create_conditional_rule(
     rule_in: ConditionalRuleCreate,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> ConditionalRuleResponse:
     """Create a conditional rule on a form draft."""
-    rule = form_service.create_conditional_rule(db, id, rule_in)
+    rule = await form_service.create_conditional_rule(db, id, rule_in)
     return ConditionalRuleResponse.model_validate(rule)
 
 
@@ -258,12 +258,12 @@ def create_conditional_rule(
     summary="Get form conditional rules",
     description="Returns all conditional logic rules configured for the form's active/draft version."
 )
-def get_form_rules(
+async def get_form_rules(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> List[ConditionalRuleResponse]:
     """List all conditional rules for a form."""
-    rules = form_service.get_form_rules(db, id)
+    rules = await form_service.get_form_rules(db, id)
     return [ConditionalRuleResponse.model_validate(r) for r in rules]
 
 
@@ -273,13 +273,13 @@ def get_form_rules(
     summary="Update a conditional rule",
     description="Updates trigger_field_id, operator, comparison_value, target_field_id, or action."
 )
-def update_conditional_rule(
+async def update_conditional_rule(
     rule_in: ConditionalRuleUpdate,
     id: uuid.UUID = Path(..., description="Unique Rule UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> ConditionalRuleResponse:
     """Update an existing conditional rule."""
-    rule = form_service.update_conditional_rule(db, id, rule_in)
+    rule = await form_service.update_conditional_rule(db, id, rule_in)
     return ConditionalRuleResponse.model_validate(rule)
 
 
@@ -289,13 +289,13 @@ def update_conditional_rule(
     summary="Update conditional rule via nested route",
     include_in_schema=False
 )
-def update_conditional_rule_nested(
+async def update_conditional_rule_nested(
     rule_in: ConditionalRuleUpdate,
     rule_id: uuid.UUID,
     form_id: uuid.UUID,
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> ConditionalRuleResponse:
-    rule = form_service.update_conditional_rule(db, rule_id, rule_in)
+    rule = await form_service.update_conditional_rule(db, rule_id, rule_in)
     return ConditionalRuleResponse.model_validate(rule)
 
 
@@ -304,12 +304,12 @@ def update_conditional_rule_nested(
     summary="Delete a conditional rule",
     description="Removes a conditional logic rule from PostgreSQL."
 )
-def delete_conditional_rule(
+async def delete_conditional_rule(
     id: uuid.UUID = Path(..., description="Unique Rule UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> dict:
     """Delete a conditional rule."""
-    return form_service.delete_conditional_rule(db, id)
+    return await form_service.delete_conditional_rule(db, id)
 
 
 @router.delete(
@@ -317,12 +317,12 @@ def delete_conditional_rule(
     summary="Delete conditional rule via nested route",
     include_in_schema=False
 )
-def delete_conditional_rule_nested(
+async def delete_conditional_rule_nested(
     rule_id: uuid.UUID,
     form_id: uuid.UUID,
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> dict:
-    return form_service.delete_conditional_rule(db, rule_id)
+    return await form_service.delete_conditional_rule(db, rule_id)
 
 
 # -----------------------------------------------------------------------------
@@ -334,14 +334,14 @@ def delete_conditional_rule_nested(
     summary="Publish a form",
     description="Checks form is draft, creates an active snapshot in form_versions, and marks form as published."
 )
-def publish_form(
+async def publish_form(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FormDetailResponse:
     """
     Publish draft form snapshot.
     """
-    return form_service.publish_form(db, id)
+    return await form_service.publish_form(db, id)
 
 
 # -----------------------------------------------------------------------------
@@ -353,14 +353,14 @@ def publish_form(
     summary="Create a new draft version from published form",
     description="Clones the active published schema into a new editable draft version without mutating the published snapshot."
 )
-def create_new_draft(
+async def create_new_draft(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FormDetailResponse:
     """
     Explicitly clone published version into a new draft version.
     """
-    return form_service.create_new_draft(db, id)
+    return await form_service.create_new_draft(db, id)
 
 
 # -----------------------------------------------------------------------------
@@ -372,14 +372,14 @@ def create_new_draft(
     summary="Get form version history",
     description="Returns all version snapshots for a form, displaying version numbers, active indicators, and publish timestamps."
 )
-def get_form_versions(
+async def get_form_versions(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> List[FormVersionSummary]:
     """
     Inspect historical version snapshots.
     """
-    return form_service.get_form_versions(db, id)
+    return await form_service.get_form_versions(db, id)
 
 
 # -----------------------------------------------------------------------------
@@ -391,15 +391,15 @@ def get_form_versions(
     summary="Get read-only version snapshot",
     description="Returns the complete immutable question schema and rules for a specific form version snapshot."
 )
-def get_form_version_detail(
+async def get_form_version_detail(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
     version_id: str = Path(..., description="Version UUID or version number (e.g. 1)"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> FormVersionDetailResponse:
     """
     Inspect detailed read-only snapshot of a specific historical or active version.
     """
-    return form_service.get_version_detail(db, id, version_id)
+    return await form_service.get_version_detail(db, id, version_id)
 
 
 # -----------------------------------------------------------------------------
@@ -411,14 +411,14 @@ def get_form_version_detail(
     summary="Generate public shareable form link",
     description="Verifies the form is published and returns the unique public shareable URL and token."
 )
-def generate_shareable_link(
+async def generate_shareable_link(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession
+    db: D1Database = DatabaseSession
 ) -> GenerateLinkResponse:
     """
     Generate or retrieve public URL for an active published form.
     """
-    return form_service.generate_shareable_link(db, id)
+    return await form_service.generate_shareable_link(db, id)
 
 
 # -----------------------------------------------------------------------------
@@ -430,15 +430,15 @@ def generate_shareable_link(
     summary="Get all respondent submissions for a form",
     description="Returns all submissions across form versions with answered field values, response IDs, and secure download references."
 )
-def get_form_submissions(
+async def get_form_submissions(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: Session = DatabaseSession,
-    current_user: Optional[User] = OptionalCurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> FormSubmissionsListResponse:
     """
     Retrieve respondent submission records and answers for admin inspection.
     """
-    return form_service.get_form_submissions(db, id, current_user)
+    return await form_service.get_form_submissions(db, id, current_user)
 
 
 # -----------------------------------------------------------------------------
@@ -450,18 +450,18 @@ def get_form_submissions(
     summary="Get form analytics metrics and field distributions",
     description="Returns total submissions, started sessions, completion rate %, average completion time, and dropdown/rating distributions."
 )
-def get_form_analytics(
+async def get_form_analytics(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
     from_date: Optional[str] = Query(None, description="Filter start date (YYYY-MM-DD)"),
     to_date: Optional[str] = Query(None, description="Filter end date (YYYY-MM-DD)"),
     version_id: Optional[uuid.UUID] = Query(None, description="Filter by specific FormVersion UUID"),
-    db: Session = DatabaseSession,
-    current_user: Optional[User] = OptionalCurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> FormAnalyticsResponse:
     """
     Compute aggregated analytics and field-wise distributions for a form.
     """
-    return analytics_service.get_form_analytics(
+    return await analytics_service.get_form_analytics(
         db=db,
         form_id=id,
         current_user=current_user,
@@ -480,7 +480,7 @@ def get_form_analytics(
     summary="List paginated and filtered form responses",
     description="Supports pagination (default 20/page), date range filtering, completion status filtering, field value filtering, and keyword search."
 )
-def get_form_responses(
+async def get_form_responses(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
     page: int = Query(1, ge=1, description="Page number (1-indexed)"),
     page_size: int = Query(20, ge=1, le=100, description="Records per page (default 20)"),
@@ -491,13 +491,13 @@ def get_form_responses(
     field_value: Optional[str] = Query(None, description="Expected answer value for field_id"),
     search: Optional[str] = Query(None, description="Search keyword across response_id and answer values"),
     include_archived: bool = Query(False, description="Include retention-archived responses"),
-    db: Session = DatabaseSession,
-    current_user: Optional[User] = OptionalCurrentUser
+    db: D1Database = DatabaseSession,
+    current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> PaginatedResponsesResponse:
     """
     Retrieve paginated, filtered, and searched respondent submissions.
     """
-    return analytics_service.get_paginated_responses(
+    return await analytics_service.get_paginated_responses(
         db=db,
         form_id=id,
         current_user=current_user,

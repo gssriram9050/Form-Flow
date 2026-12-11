@@ -1,1710 +1,1731 @@
 """
-Form Management and Versioning Service.
+Form Management Service (Async Cloudflare D1 SQLite Adapter).
+
+Implements form creation, editing, dynamic field & validation config persistence,
+conditional logic rules, version publishing/snapshots, public submissions,
+and admin submission viewing using D1 SQL queries.
 """
-import uuid
+import json
 import re
-from decimal import Decimal
-from datetime import datetime, timezone, timedelta
-from typing import Optional, List, Union, Dict, Any, Tuple
+import uuid
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional, Tuple
+
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, func, and_
-from sqlalchemy.orm import Session, selectinload
 
-from app.models.form import Form
-from app.models.form_version import FormVersion
-from app.models.field import Field
-from app.models.field_option import FieldOption
-from app.models.conditional_rule import ConditionalRule
-from app.models.submission import Submission
-from app.models.response_value import ResponseValue
-from app.models.uploaded_file import UploadedFile
-from app.schemas.conditional_rule import (
-    ConditionalRuleCreate,
-    ConditionalRuleUpdate,
-    ConditionalRuleResponse,
+from app.db.d1 import (
+    D1Database,
+    field_from_row,
+    form_from_row,
+    option_from_row,
+    parse_dt,
+    parse_json,
+    parse_uuid,
+    rule_from_row,
+    submission_from_row,
+    to_bool,
+    uploaded_file_from_row,
+    utcnow_iso,
+    version_from_row,
 )
-from app.services.conditional_engine import compute_form_state
-from app.services.field_validator import validate_field_value
+from app.schemas.conditional_rule import ConditionalRuleCreate, ConditionalRuleUpdate
+from app.schemas.field import FieldCreate, FieldReorderRequest, FieldUpdate
 from app.schemas.form import (
     FormCreate,
-    FormUpdate,
-    FormResponse,
     FormDetailResponse,
-    FormVersionSummary,
+    FormResponse,
+    FormSubmissionsListResponse,
+    FormUpdate,
     FormVersionDetailResponse,
-    ConditionalRuleResponse,
+    FormVersionSummary,
     GenerateLinkResponse,
-    PublicFormResponse,
     PublicField,
     PublicFieldOption,
+    PublicFormResponse,
     PublicRule,
     PublicStartResponse,
     PublicSubmissionCreate,
     PublicSubmissionResponse,
-    SubmissionFieldResponseItem,
     SubmissionDetailItem,
-    FormSubmissionsListResponse,
+    SubmissionFieldResponseItem,
 )
-from app.schemas.field import FieldCreate, FieldUpdate, FieldReorderRequest, FieldResponse
+from app.services.conditional_engine import compute_form_state
+from app.services.field_validator import validate_field_value
 
 
-def slugify_name(text: str) -> str:
-    """Generate a clean URL-safe and JSON-safe identifier string."""
-    clean = re.sub(r"[^\w\s-]", "", text.strip().lower())
-    clean = re.sub(r"[\s_-]+", "_", clean)
-    return clean[:50] or "field"
+def _generate_safe_name(label: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9]+", "_", label.strip().lower()).strip("_")
+    return slug[:90] if slug else "field"
 
 
-class FormService:
-    """Business service governing dynamic forms, field components, and version snapshots."""
+def _ensure_unique_field_name(base_name: str, existing_names: set[str]) -> str:
+    candidate = base_name
+    counter = 2
+    while candidate in existing_names:
+        suffix = f"_{counter}"
+        candidate = f"{base_name[:90 - len(suffix)]}{suffix}"
+        counter += 1
+    existing_names.add(candidate)
+    return candidate
 
-    @staticmethod
-    def get_form_or_404(db: Session, form_id: Union[str, uuid.UUID]) -> Form:
-        """Fetch a Form by UUID or raise HTTP 404 Not Found."""
-        if isinstance(form_id, str):
-            try:
-                form_id = uuid.UUID(form_id)
-            except ValueError:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Invalid Form UUID format: '{form_id}'"
-                )
-        form = db.get(Form, form_id)
-        if not form or not form.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Form with ID '{form_id}' not found."
-            )
-        return form
 
-    @staticmethod
-    def get_active_or_latest_version(db: Session, form: Form) -> FormVersion:
-        """
-        Locate the active published version for respondent view,
-        or the latest draft version for form builders.
-        """
-        if form.status.lower() == "draft":
-            # In draft mode, retrieve the latest draft version under construction
-            stmt_draft = (
-                select(FormVersion)
-                .where(and_(FormVersion.form_id == form.id, FormVersion.status == "draft"))
-                .order_by(FormVersion.version_number.desc())
-            )
-            draft_ver = db.execute(stmt_draft).scalars().first()
-            if draft_ver:
-                return draft_ver
-
-        # Try finding published active version
-        stmt = (
-            select(FormVersion)
-            .where(and_(FormVersion.form_id == form.id, FormVersion.is_active.is_(True)))
-            .order_by(FormVersion.version_number.desc())
+async def _generate_unique_slug(db: D1Database, title: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", title.strip().lower()).strip("-")[:40] or "form"
+    for _ in range(10):
+        candidate = f"{base}-{uuid.uuid4().hex[:6]}"
+        existing = await db.fetch_one(
+            "SELECT id FROM form_versions WHERE shareable_slug = ?",
+            candidate,
         )
-        version = db.execute(stmt).scalars().first()
-        if not version:
-            # Fall back to latest version
-            stmt_latest = (
-                select(FormVersion)
-                .where(FormVersion.form_id == form.id)
-                .order_by(FormVersion.version_number.desc())
-            )
-            version = db.execute(stmt_latest).scalars().first()
+        if not existing:
+            return candidate
+    return f"form-{uuid.uuid4().hex[:10]}"
 
-        if not version:
-            # Auto-provision v1 draft if somehow missing
-            version = FormVersion(
-                form_id=form.id,
-                version_number=1,
-                title=form.title,
-                description=form.description,
-                status="draft",
-                is_published=False,
-                is_active=False
-            )
-            db.add(version)
-            db.commit()
-            db.refresh(version)
 
+async def _generate_unique_response_id(db: D1Database) -> str:
+    for _ in range(10):
+        candidate = f"RESP-{uuid.uuid4().hex[:6].upper()}"
+        existing = await db.fetch_one(
+            "SELECT id FROM submissions WHERE response_id = ?",
+            candidate,
+        )
+        if not existing:
+            return candidate
+    return f"RESP-{uuid.uuid4().hex[:10].upper()}"
+
+
+async def get_form_or_404(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace:
+    row = await db.fetch_one("SELECT * FROM forms WHERE id = ?", str(form_id))
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Form with ID '{form_id}' not found.",
+        )
+    return form_from_row(row)
+
+
+async def _get_active_version(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace:
+    row = await db.fetch_one(
+        """
+        SELECT * FROM form_versions
+        WHERE form_id = ?
+        ORDER BY is_active DESC, version_number DESC
+        LIMIT 1
+        """,
+        str(form_id),
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No version found for form '{form_id}'.",
+        )
+    return version_from_row(row)
+
+
+async def _load_fields_with_options(
+    db: D1Database, version_id: uuid.UUID
+) -> List[SimpleNamespace]:
+    field_rows = await db.fetch_all(
+        """
+        SELECT * FROM fields
+        WHERE form_version_id = ?
+        ORDER BY order_index ASC, created_at ASC
+        """,
+        str(version_id),
+    )
+    if not field_rows:
+        return []
+
+    opt_rows = await db.fetch_all(
+        """
+        SELECT * FROM field_options
+        WHERE field_id IN (SELECT id FROM fields WHERE form_version_id = ?)
+        ORDER BY order_index ASC, created_at ASC
+        """,
+        str(version_id),
+    )
+    options_by_field: Dict[str, List[SimpleNamespace]] = {}
+    for opt_row in opt_rows:
+        fid = str(opt_row["field_id"])
+        options_by_field.setdefault(fid, []).append(option_from_row(opt_row))
+
+    return [
+        field_from_row(f_row, options_by_field.get(str(f_row["id"]), []))
+        for f_row in field_rows
+    ]
+
+
+async def _load_rules(db: D1Database, version_id: uuid.UUID) -> List[SimpleNamespace]:
+    rows = await db.fetch_all(
+        """
+        SELECT * FROM conditional_rules
+        WHERE form_version_id = ?
+        ORDER BY created_at ASC
+        """,
+        str(version_id),
+    )
+    return [rule_from_row(r) for r in rows]
+
+
+def _serialize_field_response(field_ns: SimpleNamespace) -> Dict[str, Any]:
+    return {
+        "id": field_ns.id,
+        "form_version_id": field_ns.form_version_id,
+        "name": field_ns.name,
+        "label": field_ns.label,
+        "field_type": field_ns.field_type,
+        "placeholder": field_ns.placeholder,
+        "help_text": field_ns.help_text,
+        "is_required": field_ns.is_required,
+        "is_hidden": field_ns.is_hidden,
+        "display_order": field_ns.order_index,
+        "validation_config": field_ns.validation_config or {},
+        "options": [
+            {
+                "id": o.id,
+                "field_id": o.field_id,
+                "label": o.label,
+                "value": o.value,
+                "order_index": o.order_index,
+                "is_default": o.is_default,
+            }
+            for o in (field_ns.options or [])
+        ],
+    }
+
+
+async def _ensure_draft_version(
+    db: D1Database, form: SimpleNamespace, version: SimpleNamespace
+) -> SimpleNamespace:
+    if form.status == "archived" or version.status == "archived":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot modify an archived form.",
+        )
+    if version.status == "draft" and not version.is_published:
         return version
+    if not version.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Historical versions are immutable.",
+        )
+    await create_new_draft(db, form.id)
+    return await _get_active_version(db, form.id)
 
-    @staticmethod
-    def ensure_draft_version(db: Session, form: Form) -> FormVersion:
+
+async def create_form(
+    db: D1Database, form_in: FormCreate, owner_id: Optional[uuid.UUID] = None
+) -> SimpleNamespace:
+    form_id = str(uuid.uuid4())
+    version_id = str(uuid.uuid4())
+    slug = await _generate_unique_slug(db, form_in.title)
+    now = utcnow_iso()
+    owner_str = str(owner_id) if owner_id else None
+
+    await db.batch(
+        [
+            (
+                """
+                INSERT INTO forms (
+                    id, title, description, owner_id, status, is_active,
+                    retention_days, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'draft', 1, 90, ?, ?)
+                """,
+                (form_id, form_in.title, form_in.description, owner_str, now, now),
+            ),
+            (
+                """
+                INSERT INTO form_versions (
+                    id, form_id, version_number, title, description, status,
+                    shareable_slug, is_published, is_active, published_at,
+                    created_at, updated_at
+                ) VALUES (?, ?, 1, ?, ?, 'draft', ?, 0, 1, NULL, ?, ?)
+                """,
+                (version_id, form_id, form_in.title, form_in.description, slug, now, now),
+            ),
+        ]
+    )
+
+    form = await get_form_or_404(db, uuid.UUID(form_id))
+    form.current_version_number = 1
+    form.version_number = 1
+    form.questions_count = 0
+    return form
+
+
+async def list_forms(
+    db: D1Database,
+    owner_id: Optional[uuid.UUID] = None,
+    search: Optional[str] = None,
+    status_filter: Optional[str] = None,
+) -> List[FormResponse]:
+    clauses = ["1=1"]
+    params: List[Any] = []
+
+    if owner_id is not None:
+        clauses.append("f.owner_id = ?")
+        params.append(str(owner_id))
+
+    if status_filter and status_filter.strip().lower() != "all":
+        clauses.append("LOWER(f.status) = ?")
+        params.append(status_filter.strip().lower())
+
+    if search and search.strip():
+        like_term = f"%{search.strip().lower()}%"
+        clauses.append("(LOWER(f.title) LIKE ? OR LOWER(COALESCE(f.description, '')) LIKE ?)")
+        params.extend([like_term, like_term])
+
+    where_sql = " AND ".join(clauses)
+    form_rows = await db.fetch_all(
+        f"SELECT f.* FROM forms f WHERE {where_sql} ORDER BY f.updated_at DESC",
+        *params,
+    )
+    if not form_rows:
+        return []
+
+    version_rows = await db.fetch_all(
         """
-        Version Management:
-        When editing a published form, do not modify the existing published version.
-        Instead, provision/switch to a new draft FormVersion (version_number + 1)
-        cloning all question fields, field_options, and conditional_rules.
+        SELECT id, form_id, version_number, is_active
+        FROM form_versions
+        ORDER BY is_active DESC, version_number DESC
         """
-        if form.status.lower() == "archived":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Cannot modify form in '{form.status}' status. Only 'draft' forms can be modified."
+    )
+    active_version_by_form: Dict[str, Dict[str, Any]] = {}
+    for v_row in version_rows:
+        fid = str(v_row["form_id"])
+        if fid not in active_version_by_form:
+            active_version_by_form[fid] = v_row
+
+    count_rows = await db.fetch_all(
+        "SELECT form_version_id, COUNT(*) AS cnt FROM fields GROUP BY form_version_id"
+    )
+    count_by_version = {str(r["form_version_id"]): int(r["cnt"]) for r in count_rows}
+
+    results: List[FormResponse] = []
+    for row in form_rows:
+        f_ns = form_from_row(row)
+        active_v = active_version_by_form.get(str(f_ns.id))
+        v_num = int(active_v["version_number"]) if active_v else 1
+        q_cnt = count_by_version.get(str(active_v["id"]), 0) if active_v else 0
+        results.append(
+            FormResponse(
+                id=f_ns.id,
+                title=f_ns.title,
+                description=f_ns.description,
+                status=f_ns.status,
+                owner_id=f_ns.owner_id,
+                is_active=f_ns.is_active,
+                created_at=f_ns.created_at,
+                updated_at=f_ns.updated_at,
+                current_version_number=v_num,
+                version_number=v_num,
+                questions_count=q_cnt,
+                retention_days=f_ns.retention_days,
             )
-
-        # Check if there is already an active draft version for this form
-        stmt = (
-            select(FormVersion)
-            .where(and_(FormVersion.form_id == form.id, FormVersion.status == "draft"))
-            .order_by(FormVersion.version_number.desc())
         )
-        existing_draft = db.execute(stmt).scalars().first()
-        if existing_draft:
-            return existing_draft
+    return results
 
-        # Form is published and has no draft version: clone active version into a new draft snapshot
-        active_version = FormService.get_active_or_latest_version(db, form)
 
-        max_ver_stmt = select(func.coalesce(func.max(FormVersion.version_number), 1)).where(
-            FormVersion.form_id == form.id
+async def get_form_schema(db: D1Database, form_id: uuid.UUID) -> FormDetailResponse:
+    form = await get_form_or_404(db, form_id)
+    version = await _get_active_version(db, form.id)
+    fields = await _load_fields_with_options(db, version.id)
+    rules = await _load_rules(db, version.id)
+
+    return FormDetailResponse(
+        id=form.id,
+        title=version.title or form.title,
+        description=version.description if version.description is not None else form.description,
+        status=form.status,
+        owner_id=form.owner_id,
+        is_active=form.is_active,
+        created_at=form.created_at,
+        updated_at=form.updated_at,
+        current_version_number=version.version_number,
+        version_number=version.version_number,
+        questions_count=len(fields),
+        retention_days=form.retention_days,
+        version_id=version.id,
+        shareable_slug=version.shareable_slug,
+        fields=[_serialize_field_response(f) for f in fields],
+        conditional_rules=[
+            {
+                "id": r.id,
+                "name": r.name,
+                "trigger_field_id": r.trigger_field_id,
+                "operator": r.operator,
+                "comparison_value": r.comparison_value,
+                "target_field_id": r.target_field_id,
+                "action": r.action,
+            }
+            for r in rules
+        ],
+    )
+
+
+async def update_form(
+    db: D1Database, form_id: uuid.UUID, form_in: FormUpdate
+) -> SimpleNamespace:
+    form = await get_form_or_404(db, form_id)
+    if form.status == "archived":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot modify an archived form.",
         )
-        max_ver = db.execute(max_ver_stmt).scalar() or 1
-        new_version_num = max_ver + 1
 
-        new_draft = FormVersion(
-            form_id=form.id,
-            version_number=new_version_num,
-            title=form.title,
-            description=form.description,
-            status="draft",
-            is_published=False,
-            is_active=False
+    version = await _get_active_version(db, form.id)
+    version = await _ensure_draft_version(db, form, version)
+
+    new_title = form_in.title if form_in.title is not None else form.title
+    new_desc = form_in.description if form_in.description is not None else form.description
+    now = utcnow_iso()
+
+    await db.batch(
+        [
+            (
+                "UPDATE forms SET title = ?, description = ?, updated_at = ? WHERE id = ?",
+                (new_title, new_desc, now, str(form.id)),
+            ),
+            (
+                "UPDATE form_versions SET title = ?, description = ?, updated_at = ? WHERE id = ?",
+                (new_title, new_desc, now, str(version.id)),
+            ),
+        ]
+    )
+
+    updated = await get_form_or_404(db, form.id)
+    cnt_row = await db.fetch_one(
+        "SELECT COUNT(*) AS cnt FROM fields WHERE form_version_id = ?",
+        str(version.id),
+    )
+    updated.current_version_number = version.version_number
+    updated.version_number = version.version_number
+    updated.questions_count = int(cnt_row["cnt"]) if cnt_row else 0
+    return updated
+
+
+async def archive_form(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace:
+    form = await get_form_or_404(db, form_id)
+    now = utcnow_iso()
+    await db.execute(
+        "UPDATE forms SET status = 'archived', updated_at = ? WHERE id = ?",
+        now,
+        str(form.id),
+    )
+    updated = await get_form_or_404(db, form.id)
+    version = await _get_active_version(db, form.id)
+    cnt_row = await db.fetch_one(
+        "SELECT COUNT(*) AS cnt FROM fields WHERE form_version_id = ?",
+        str(version.id),
+    )
+    updated.current_version_number = version.version_number
+    updated.version_number = version.version_number
+    updated.questions_count = int(cnt_row["cnt"]) if cnt_row else 0
+    return updated
+
+
+async def add_field(
+    db: D1Database, form_id: uuid.UUID, field_in: FieldCreate
+) -> Dict[str, Any]:
+    form = await get_form_or_404(db, form_id)
+    if form.status == "archived":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot add fields to an archived form.",
         )
-        db.add(new_draft)
-        db.flush()
 
-        # Clone fields and their options from the active version
-        fields_stmt = (
-            select(Field)
-            .where(Field.form_version_id == active_version.id)
-            .options(selectinload(Field.options))
-            .order_by(Field.order_index.asc())
+    version = await _get_active_version(db, form.id)
+    version = await _ensure_draft_version(db, form, version)
+
+    existing_rows = await db.fetch_all(
+        "SELECT name, order_index FROM fields WHERE form_version_id = ?",
+        str(version.id),
+    )
+    existing_names = {r["name"] for r in existing_rows}
+    max_order = max((int(r["order_index"]) for r in existing_rows), default=-1)
+    order_index = (
+        field_in.display_order if field_in.display_order is not None else max_order + 1
+    )
+
+    desired_name = (
+        _generate_safe_name(field_in.name)
+        if field_in.name
+        else _generate_safe_name(field_in.label)
+    )
+    unique_name = _ensure_unique_field_name(desired_name, existing_names)
+
+    field_id = str(uuid.uuid4())
+    now = utcnow_iso()
+    validation_json = json.dumps(field_in.validation_config or {})
+
+    statements: List[Tuple[str, Tuple[Any, ...]]] = [
+        (
+            """
+            INSERT INTO fields (
+                id, form_version_id, name, label, field_type, placeholder,
+                help_text, is_required, is_hidden, order_index,
+                validation_config, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                field_id,
+                str(version.id),
+                unique_name,
+                field_in.label,
+                field_in.field_type,
+                field_in.placeholder,
+                field_in.help_text,
+                field_in.is_required,
+                field_in.is_hidden,
+                order_index,
+                validation_json,
+                now,
+                now,
+            ),
         )
-        old_fields = db.execute(fields_stmt).scalars().all()
-        field_id_map = {}
+    ]
 
-        for old_field in old_fields:
-            cloned_field = Field(
-                form_version_id=new_draft.id,
-                name=old_field.name,
-                label=old_field.label,
-                field_type=old_field.field_type,
-                placeholder=old_field.placeholder,
-                help_text=old_field.help_text,
-                is_required=old_field.is_required,
-                is_hidden=old_field.is_hidden,
-                order_index=old_field.order_index,
-                validation_config=old_field.validation_config or {}
-            )
-            db.add(cloned_field)
-            db.flush()
-            field_id_map[old_field.id] = cloned_field.id
-
-            for old_opt in old_field.options:
-                cloned_opt = FieldOption(
-                    field_id=cloned_field.id,
-                    label=old_opt.label,
-                    value=old_opt.value,
-                    order_index=old_opt.order_index,
-                    is_default=old_opt.is_default
+    if field_in.options:
+        for idx, opt in enumerate(field_in.options):
+            opt_id = str(uuid.uuid4())
+            statements.append(
+                (
+                    """
+                    INSERT INTO field_options (
+                        id, field_id, label, value, order_index, is_default,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        opt_id,
+                        field_id,
+                        opt.label,
+                        opt.value,
+                        opt.order_index if opt.order_index is not None else idx,
+                        opt.is_default,
+                        now,
+                        now,
+                    ),
                 )
-                db.add(cloned_opt)
-
-        # Clone conditional rules from active version
-        rules_stmt = select(ConditionalRule).where(ConditionalRule.form_version_id == active_version.id)
-        old_rules = db.execute(rules_stmt).scalars().all()
-        for old_rule in old_rules:
-            new_trigger = field_id_map.get(old_rule.trigger_field_id, old_rule.trigger_field_id)
-            new_target = field_id_map.get(old_rule.target_field_id, old_rule.target_field_id)
-            cloned_rule = ConditionalRule(
-                form_version_id=new_draft.id,
-                name=old_rule.name,
-                trigger_field_id=new_trigger,
-                operator=old_rule.operator,
-                comparison_value=old_rule.comparison_value,
-                target_field_id=new_target,
-                action=old_rule.action
             )
-            db.add(cloned_rule)
 
-        form.status = "draft"
-        form.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(new_draft)
-        db.refresh(form)
-        return new_draft
+    statements.append(
+        ("UPDATE forms SET updated_at = ? WHERE id = ?", (now, str(form.id)))
+    )
+    await db.batch(statements)
 
-    # -------------------------------------------------------------------------
-    # Create Form API (POST /forms)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def create_form(
-        db: Session,
-        form_in: FormCreate,
-        owner_id: Optional[uuid.UUID] = None
-    ) -> Form:
-        """
-        Create a new master form in 'draft' status and initialize version 1.
-        """
-        form = Form(
-            title=form_in.title.strip(),
-            description=form_in.description.strip() if form_in.description else None,
-            owner_id=owner_id,
-            status="draft",
-            is_active=True
+    field_row = await db.fetch_one("SELECT * FROM fields WHERE id = ?", field_id)
+    opt_rows = await db.fetch_all(
+        "SELECT * FROM field_options WHERE field_id = ? ORDER BY order_index ASC",
+        field_id,
+    )
+    field_ns = field_from_row(field_row, [option_from_row(o) for o in opt_rows])
+    return _serialize_field_response(field_ns)
+
+
+async def update_field(
+    db: D1Database, field_id: uuid.UUID, field_in: FieldUpdate
+) -> Dict[str, Any]:
+    field_row = await db.fetch_one("SELECT * FROM fields WHERE id = ?", str(field_id))
+    if not field_row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Field with ID '{field_id}' not found.",
         )
-        db.add(form)
-        db.flush()  # Generate form.id
 
-        # Initialize Version 1 snapshot
-        initial_version = FormVersion(
-            form_id=form.id,
-            version_number=1,
-            title=form.title,
-            description=form.description,
-            status="draft",
-            is_published=False,
-            is_active=False
+    v_row = await db.fetch_one(
+        "SELECT * FROM form_versions WHERE id = ?", str(field_row["form_version_id"])
+    )
+    if not v_row:
+        raise HTTPException(status_code=404, detail="Form version not found.")
+    version = version_from_row(v_row)
+    parent_form = await get_form_or_404(db, version.form_id)
+    draft_version = await _ensure_draft_version(db, parent_form, version)
+    if draft_version.id != version.id:
+        cloned = await db.fetch_one(
+            "SELECT * FROM fields WHERE form_version_id = ? AND name = ?",
+            str(draft_version.id),
+            field_row["name"],
         )
-        db.add(initial_version)
-        db.commit()
-        db.refresh(form)
-        return form
+        if not cloned:
+            raise HTTPException(status_code=404, detail="Cloned draft field not found.")
+        field_row = cloned
+        field_id = uuid.UUID(str(cloned["id"]))
+        version = draft_version
 
-    # -------------------------------------------------------------------------
-    # Get Form API (GET /forms/{id})
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def get_form_schema(db: Session, form_id: Union[str, uuid.UUID]) -> FormDetailResponse:
-        """
-        Fetch form details with all associated fields, options, and active version metadata.
-        """
-        form = FormService.get_form_or_404(db, form_id)
-        version = FormService.get_active_or_latest_version(db, form)
+    new_label = field_in.label if field_in.label is not None else field_row["label"]
+    new_type = (
+        field_in.field_type.strip().lower()
+        if field_in.field_type is not None
+        else field_row["field_type"]
+    )
+    new_placeholder = (
+        field_in.placeholder
+        if field_in.placeholder is not None
+        else field_row.get("placeholder")
+    )
+    new_help = (
+        field_in.help_text
+        if field_in.help_text is not None
+        else field_row.get("help_text")
+    )
+    new_required = (
+        field_in.is_required
+        if field_in.is_required is not None
+        else to_bool(field_row.get("is_required", 0))
+    )
+    new_hidden = (
+        field_in.is_hidden
+        if field_in.is_hidden is not None
+        else to_bool(field_row.get("is_hidden", 0))
+    )
+    new_order = (
+        field_in.display_order
+        if field_in.display_order is not None
+        else int(field_row.get("order_index", 0))
+    )
+    new_vc = (
+        field_in.validation_config
+        if field_in.validation_config is not None
+        else (parse_json(field_row.get("validation_config"), {}) or {})
+    )
+    now = utcnow_iso()
 
-        # Eagerly load fields and options ordered by display order
-        fields_stmt = (
-            select(Field)
-            .where(Field.form_version_id == version.id)
-            .options(selectinload(Field.options))
-            .order_by(Field.order_index.asc())
+    statements: List[Tuple[str, Tuple[Any, ...]]] = [
+        (
+            """
+            UPDATE fields SET
+                label = ?, field_type = ?, placeholder = ?, help_text = ?,
+                is_required = ?, is_hidden = ?, order_index = ?,
+                validation_config = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                new_label,
+                new_type,
+                new_placeholder,
+                new_help,
+                new_required,
+                new_hidden,
+                new_order,
+                json.dumps(new_vc),
+                now,
+                str(field_id),
+            ),
         )
-        fields = list(db.execute(fields_stmt).scalars().all())
+    ]
 
-        # Load conditional rules for this form version
-        rules_stmt = (
-            select(ConditionalRule)
-            .where(ConditionalRule.form_version_id == version.id)
-            .order_by(ConditionalRule.created_at.asc())
+    if field_in.options is not None:
+        statements.append(
+            ("DELETE FROM field_options WHERE field_id = ?", (str(field_id),))
         )
-        rules = list(db.execute(rules_stmt).scalars().all())
-
-        return FormDetailResponse(
-            id=form.id,
-            title=form.title,
-            description=form.description,
-            status=form.status,
-            owner_id=form.owner_id,
-            is_active=form.is_active,
-            created_at=form.created_at,
-            updated_at=form.updated_at,
-            current_version_number=version.version_number,
-            version_id=version.id,
-            version_number=version.version_number,
-            shareable_slug=version.shareable_slug,
-            fields=[
-                FieldResponse(
-                    id=f.id,
-                    form_version_id=f.form_version_id,
-                    name=f.name,
-                    label=f.label,
-                    field_type=f.field_type,
-                    placeholder=f.placeholder,
-                    help_text=f.help_text,
-                    is_required=f.is_required,
-                    is_hidden=f.is_hidden,
-                    display_order=f.order_index,
-                    validation_config=f.validation_config or {},
-                    options=sorted(f.options, key=lambda opt: opt.order_index)
+        for idx, opt in enumerate(field_in.options):
+            statements.append(
+                (
+                    """
+                    INSERT INTO field_options (
+                        id, field_id, label, value, order_index, is_default,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        str(field_id),
+                        opt.label,
+                        opt.value,
+                        opt.order_index if opt.order_index is not None else idx,
+                        opt.is_default,
+                        now,
+                        now,
+                    ),
                 )
-                for f in fields
-            ],
-            conditional_rules=[
-                ConditionalRuleResponse(
-                    id=r.id,
-                    form_version_id=r.form_version_id,
-                    name=r.name,
-                    trigger_field_id=r.trigger_field_id,
-                    operator=r.operator,
-                    comparison_value=r.comparison_value,
-                    target_field_id=r.target_field_id,
-                    action=r.action
+            )
+
+    statements.append(
+        ("UPDATE forms SET updated_at = ? WHERE id = ?", (now, str(version.form_id)))
+    )
+    await db.batch(statements)
+
+    updated_row = await db.fetch_one("SELECT * FROM fields WHERE id = ?", str(field_id))
+    opt_rows = await db.fetch_all(
+        "SELECT * FROM field_options WHERE field_id = ? ORDER BY order_index ASC",
+        str(field_id),
+    )
+    field_ns = field_from_row(updated_row, [option_from_row(o) for o in opt_rows])
+    return _serialize_field_response(field_ns)
+
+
+async def remove_field(db: D1Database, field_id: uuid.UUID) -> Dict[str, str]:
+    field_row = await db.fetch_one("SELECT * FROM fields WHERE id = ?", str(field_id))
+    if not field_row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Field with ID '{field_id}' not found.",
+        )
+
+    v_row = await db.fetch_one(
+        "SELECT * FROM form_versions WHERE id = ?", str(field_row["form_version_id"])
+    )
+    if not v_row:
+        raise HTTPException(status_code=404, detail="Form version not found.")
+    version = version_from_row(v_row)
+    parent_form = await get_form_or_404(db, version.form_id)
+    draft_version = await _ensure_draft_version(db, parent_form, version)
+    if draft_version.id != version.id:
+        cloned = await db.fetch_one(
+            "SELECT * FROM fields WHERE form_version_id = ? AND name = ?",
+            str(draft_version.id),
+            field_row["name"],
+        )
+        if not cloned:
+            raise HTTPException(status_code=404, detail="Cloned draft field not found.")
+        field_row = cloned
+        field_id = uuid.UUID(str(cloned["id"]))
+        version = draft_version
+
+    now = utcnow_iso()
+    await db.batch(
+        [
+            (
+                "DELETE FROM conditional_rules WHERE trigger_field_id = ? OR target_field_id = ?",
+                (str(field_id), str(field_id)),
+            ),
+            ("DELETE FROM field_options WHERE field_id = ?", (str(field_id),)),
+            ("DELETE FROM fields WHERE id = ?", (str(field_id),)),
+            ("UPDATE forms SET updated_at = ? WHERE id = ?", (now, str(version.form_id))),
+        ]
+    )
+    return {"message": f"Field '{field_id}' removed successfully."}
+
+
+async def reorder_fields(
+    db: D1Database, form_id: uuid.UUID, reorder_in: FieldReorderRequest
+) -> FormDetailResponse:
+    form = await get_form_or_404(db, form_id)
+    version = await _get_active_version(db, form.id)
+    version = await _ensure_draft_version(db, form, version)
+
+    now = utcnow_iso()
+    statements: List[Tuple[str, Tuple[Any, ...]]] = []
+
+    reorder_items: List[Tuple[str, int]] = []
+    if reorder_in.items:
+        reorder_items = [(str(item.field_id), item.display_order) for item in reorder_in.items]
+    elif reorder_in.field_ids:
+        reorder_items = [(str(fid), idx) for idx, fid in enumerate(reorder_in.field_ids)]
+
+    if reorder_items:
+        # Map old field IDs to cloned field IDs if _ensure_draft_version branched a published form
+        current_fields = await db.fetch_all(
+            "SELECT id, name FROM fields WHERE form_version_id = ?", str(version.id)
+        )
+        id_set = {str(r["id"]) for r in current_fields}
+        name_to_id = {r["name"]: str(r["id"]) for r in current_fields}
+
+        for fid_str, order_val in reorder_items:
+            target_fid = fid_str
+            if target_fid not in id_set:
+                orig = await db.fetch_one("SELECT name FROM fields WHERE id = ?", fid_str)
+                if orig and orig["name"] in name_to_id:
+                    target_fid = name_to_id[orig["name"]]
+            statements.append(
+                (
+                    "UPDATE fields SET order_index = ?, updated_at = ? WHERE id = ? AND form_version_id = ?",
+                    (order_val, now, target_fid, str(version.id)),
                 )
-                for r in rules
-            ]
+            )
+
+    if statements:
+        statements.append(
+            ("UPDATE forms SET updated_at = ? WHERE id = ?", (now, str(form.id)))
+        )
+        await db.batch(statements)
+
+    return await get_form_schema(db, form.id)
+
+
+async def create_conditional_rule(
+    db: D1Database, form_id: uuid.UUID, rule_in: ConditionalRuleCreate
+) -> SimpleNamespace:
+    form = await get_form_or_404(db, form_id)
+    version = await _get_active_version(db, form.id)
+    version = await _ensure_draft_version(db, form, version)
+
+    trigger_row = await db.fetch_one(
+        "SELECT id FROM fields WHERE id = ? AND form_version_id = ?",
+        str(rule_in.trigger_field_id),
+        str(version.id),
+    )
+    target_row = await db.fetch_one(
+        "SELECT id FROM fields WHERE id = ? AND form_version_id = ?",
+        str(rule_in.target_field_id),
+        str(version.id),
+    )
+    if not trigger_row or not target_row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Both trigger_field_id and target_field_id must belong to the active draft form version.",
         )
 
-    # -------------------------------------------------------------------------
-    # Update Form API (PUT /forms/{id})
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def update_form(
-        db: Session,
-        form_id: Union[str, uuid.UUID],
-        form_in: FormUpdate
-    ) -> Form:
-        """
-        Update form title and description.
-        If form is published, provisions a new draft version (version + 1)
-        so that active published snapshots and historical submissions are never mutated.
-        If form is archived, rejects modification.
-        """
-        form = FormService.get_form_or_404(db, form_id)
+    rule_id = str(uuid.uuid4())
+    now = utcnow_iso()
+    await db.batch(
+        [
+            (
+                """
+                INSERT INTO conditional_rules (
+                    id, form_version_id, name, trigger_field_id, operator,
+                    comparison_value, target_field_id, action, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rule_id,
+                    str(version.id),
+                    rule_in.name,
+                    str(rule_in.trigger_field_id),
+                    rule_in.operator,
+                    rule_in.comparison_value,
+                    str(rule_in.target_field_id),
+                    rule_in.action,
+                    now,
+                    now,
+                ),
+            ),
+            ("UPDATE forms SET updated_at = ? WHERE id = ?", (now, str(form.id))),
+        ]
+    )
 
-        # Enforce archived restriction
-        if form.status.lower() == "archived":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Cannot modify form in '{form.status}' status. Only 'draft' forms can be modified."
-            )
+    row = await db.fetch_one("SELECT * FROM conditional_rules WHERE id = ?", rule_id)
+    return rule_from_row(row)
 
-        # If published, switch to new draft version
-        if form.status.lower() == "published":
-            version = FormService.ensure_draft_version(db, form)
-        else:
-            version = FormService.get_active_or_latest_version(db, form)
 
-        if form_in.title is not None:
-            form.title = form_in.title.strip()
-        if form_in.description is not None:
-            form.description = form_in.description.strip()
+async def get_form_rules(db: D1Database, form_id: uuid.UUID) -> List[SimpleNamespace]:
+    form = await get_form_or_404(db, form_id)
+    version = await _get_active_version(db, form.id)
+    return await _load_rules(db, version.id)
 
-        # Update draft version snapshot metadata
-        if version and version.status.lower() == "draft":
-            if form_in.title is not None:
-                version.title = form.title
-            if form_in.description is not None:
-                version.description = form.description
 
-        form.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(form)
-        return form
-
-    # -------------------------------------------------------------------------
-    # Archive Form API (PATCH /forms/{id}/archive)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def archive_form(db: Session, form_id: Union[str, uuid.UUID]) -> Form:
-        """
-        Change form status to 'archived'. Archived forms reject any new submissions.
-        """
-        form = FormService.get_form_or_404(db, form_id)
-        form.status = "archived"
-        form.updated_at = datetime.now(timezone.utc)
-
-        # Mark all versions as archived
-        stmt = select(FormVersion).where(FormVersion.form_id == form.id)
-        for ver in db.execute(stmt).scalars().all():
-            ver.status = "archived"
-            ver.is_active = False
-
-        db.commit()
-        db.refresh(form)
-        return form
-
-    # -------------------------------------------------------------------------
-    # Add Field API (POST /forms/{id}/fields)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def add_field(
-        db: Session,
-        form_id: Union[str, uuid.UUID],
-        field_in: FieldCreate
-    ) -> FieldResponse:
-        """
-        Add a new question field to a draft form version.
-        If the form is published, provisions a new draft version (version + 1)
-        so the published version remains immutable.
-        """
-        form = FormService.get_form_or_404(db, form_id)
-
-        if form.status.lower() == "archived":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Fields cannot be added to an archived form."
-            )
-
-        version = FormService.ensure_draft_version(db, form)
-
-        # Compute next sequential display_order if not provided
-        if field_in.display_order is not None:
-            order = field_in.display_order
-        else:
-            max_order_stmt = select(func.coalesce(func.max(Field.order_index), -1)).where(
-                Field.form_version_id == version.id
-            )
-            max_order = db.execute(max_order_stmt).scalar()
-            order = max_order + 1
-
-        # Generate a unique programmatic field name
-        base_name = slugify_name(field_in.name or field_in.label)
-        field_name = base_name
-        name_count = 1
-        while True:
-            exists_stmt = select(Field.id).where(
-                and_(Field.form_version_id == version.id, Field.name == field_name)
-            )
-            if not db.execute(exists_stmt).scalar():
-                break
-            field_name = f"{base_name}_{name_count}"
-            name_count += 1
-
-        # Instantiate Field model
-        db_field = Field(
-            form_version_id=version.id,
-            name=field_name,
-            label=field_in.label.strip(),
-            field_type=field_in.field_type.lower(),
-            placeholder=field_in.placeholder.strip() if field_in.placeholder else None,
-            help_text=field_in.help_text.strip() if field_in.help_text else None,
-            is_required=field_in.is_required,
-            is_hidden=field_in.is_hidden,
-            order_index=order,
-            validation_config=field_in.validation_config or {}
+async def update_conditional_rule(
+    db: D1Database, rule_id: uuid.UUID, rule_in: ConditionalRuleUpdate
+) -> SimpleNamespace:
+    row = await db.fetch_one(
+        "SELECT * FROM conditional_rules WHERE id = ?", str(rule_id)
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Conditional rule '{rule_id}' not found.",
         )
-        db.add(db_field)
-        db.flush()
 
-        # Handle options for dropdown / checkbox types
-        options_created: List[FieldOption] = []
-        if field_in.options:
-            for idx, opt_in in enumerate(field_in.options):
-                opt = FieldOption(
-                    field_id=db_field.id,
-                    label=opt_in.label.strip(),
-                    value=opt_in.value.strip(),
-                    order_index=opt_in.order_index if opt_in.order_index is not None else idx,
-                    is_default=opt_in.is_default
+    v_row = await db.fetch_one(
+        "SELECT * FROM form_versions WHERE id = ?", str(row["form_version_id"])
+    )
+    version = version_from_row(v_row)
+    parent_form = await get_form_or_404(db, version.form_id)
+    draft_version = await _ensure_draft_version(db, parent_form, version)
+    if draft_version.id != version.id:
+        old_trig = await db.fetch_one("SELECT name FROM fields WHERE id = ?", str(row["trigger_field_id"]))
+        old_targ = await db.fetch_one("SELECT name FROM fields WHERE id = ?", str(row["target_field_id"]))
+        new_fields = await db.fetch_all("SELECT id, name FROM fields WHERE form_version_id = ?", str(draft_version.id))
+        by_name = {f["name"]: str(f["id"]) for f in new_fields}
+        if old_trig and old_targ and old_trig["name"] in by_name and old_targ["name"] in by_name:
+            cloned_rule = await db.fetch_one(
+                """
+                SELECT * FROM conditional_rules
+                WHERE form_version_id = ? AND trigger_field_id = ? AND target_field_id = ?
+                  AND operator = ? AND action = ?
+                LIMIT 1
+                """,
+                str(draft_version.id),
+                by_name[old_trig["name"]],
+                by_name[old_targ["name"]],
+                row["operator"],
+                row["action"],
+            )
+            if cloned_rule:
+                row = cloned_rule
+                rule_id = uuid.UUID(str(cloned_rule["id"]))
+        version = draft_version
+
+    new_trigger = (
+        str(rule_in.trigger_field_id)
+        if rule_in.trigger_field_id is not None
+        else row["trigger_field_id"]
+    )
+    new_target = (
+        str(rule_in.target_field_id)
+        if rule_in.target_field_id is not None
+        else row["target_field_id"]
+    )
+    if new_trigger == new_target:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A conditional rule cannot target itself.",
+        )
+
+    trigger_ok = await db.fetch_one(
+        "SELECT id FROM fields WHERE id = ? AND form_version_id = ?",
+        new_trigger,
+        str(version.id),
+    )
+    target_ok = await db.fetch_one(
+        "SELECT id FROM fields WHERE id = ? AND form_version_id = ?",
+        new_target,
+        str(version.id),
+    )
+    if not trigger_ok or not target_ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="trigger_field_id and target_field_id must belong to this form version.",
+        )
+
+    now = utcnow_iso()
+    await db.batch(
+        [
+            (
+                """
+                UPDATE conditional_rules SET
+                    name = ?, trigger_field_id = ?, operator = ?,
+                    comparison_value = ?, target_field_id = ?, action = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    rule_in.name if rule_in.name is not None else row.get("name"),
+                    new_trigger,
+                    rule_in.operator if rule_in.operator is not None else row["operator"],
+                    rule_in.comparison_value
+                    if rule_in.comparison_value is not None
+                    else row.get("comparison_value"),
+                    new_target,
+                    rule_in.action if rule_in.action is not None else row["action"],
+                    now,
+                    str(rule_id),
+                ),
+            ),
+            ("UPDATE forms SET updated_at = ? WHERE id = ?", (now, str(version.form_id))),
+        ]
+    )
+
+    updated = await db.fetch_one(
+        "SELECT * FROM conditional_rules WHERE id = ?", str(rule_id)
+    )
+    return rule_from_row(updated)
+
+
+async def delete_conditional_rule(
+    db: D1Database, rule_id: uuid.UUID
+) -> Dict[str, str]:
+    row = await db.fetch_one(
+        "SELECT * FROM conditional_rules WHERE id = ?", str(rule_id)
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Conditional rule '{rule_id}' not found.",
+        )
+
+    v_row = await db.fetch_one(
+        "SELECT * FROM form_versions WHERE id = ?", str(row["form_version_id"])
+    )
+    version = version_from_row(v_row)
+    parent_form = await get_form_or_404(db, version.form_id)
+    draft_version = await _ensure_draft_version(db, parent_form, version)
+    if draft_version.id != version.id:
+        old_trig = await db.fetch_one("SELECT name FROM fields WHERE id = ?", str(row["trigger_field_id"]))
+        old_targ = await db.fetch_one("SELECT name FROM fields WHERE id = ?", str(row["target_field_id"]))
+        new_fields = await db.fetch_all("SELECT id, name FROM fields WHERE form_version_id = ?", str(draft_version.id))
+        by_name = {f["name"]: str(f["id"]) for f in new_fields}
+        if old_trig and old_targ and old_trig["name"] in by_name and old_targ["name"] in by_name:
+            cloned_rule = await db.fetch_one(
+                """
+                SELECT * FROM conditional_rules
+                WHERE form_version_id = ? AND trigger_field_id = ? AND target_field_id = ?
+                  AND operator = ? AND action = ?
+                LIMIT 1
+                """,
+                str(draft_version.id),
+                by_name[old_trig["name"]],
+                by_name[old_targ["name"]],
+                row["operator"],
+                row["action"],
+            )
+            if cloned_rule:
+                row = cloned_rule
+                rule_id = uuid.UUID(str(cloned_rule["id"]))
+        version = draft_version
+
+    now = utcnow_iso()
+    await db.batch(
+        [
+            ("DELETE FROM conditional_rules WHERE id = ?", (str(rule_id),)),
+            ("UPDATE forms SET updated_at = ? WHERE id = ?", (now, str(version.form_id))),
+        ]
+    )
+    return {"message": f"Conditional rule '{rule_id}' deleted successfully."}
+
+
+async def publish_form(db: D1Database, form_id: uuid.UUID) -> FormDetailResponse:
+    form = await get_form_or_404(db, form_id)
+    if form.status == "archived":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot publish an archived form.",
+        )
+
+    version = await _get_active_version(db, form.id)
+    cnt_row = await db.fetch_one(
+        "SELECT COUNT(*) AS cnt FROM fields WHERE form_version_id = ?",
+        str(version.id),
+    )
+    if not cnt_row or int(cnt_row["cnt"]) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot publish a form with zero fields. Add at least one question first.",
+        )
+
+    now = utcnow_iso()
+    await db.batch(
+        [
+            (
+                "UPDATE form_versions SET is_active = 0 WHERE form_id = ? AND id != ?",
+                (str(form.id), str(version.id)),
+            ),
+            (
+                """
+                UPDATE form_versions
+                SET status = 'published', is_published = 1, is_active = 1,
+                    published_at = COALESCE(published_at, ?), updated_at = ?
+                WHERE id = ?
+                """,
+                (now, now, str(version.id)),
+            ),
+            (
+                "UPDATE forms SET status = 'published', updated_at = ? WHERE id = ?",
+                (now, str(form.id)),
+            ),
+        ]
+    )
+    return await get_form_schema(db, form.id)
+
+
+async def create_new_draft(db: D1Database, form_id: uuid.UUID) -> FormDetailResponse:
+    form = await get_form_or_404(db, form_id)
+    if form.status == "archived":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot create a new draft from an archived form.",
+        )
+
+    active_version = await _get_active_version(db, form.id)
+    if active_version.status == "draft" and not active_version.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An active draft version already exists for this form.",
+        )
+
+    max_row = await db.fetch_one(
+        "SELECT MAX(version_number) AS max_v FROM form_versions WHERE form_id = ?",
+        str(form.id),
+    )
+    next_version_number = (int(max_row["max_v"]) if max_row and max_row["max_v"] else 0) + 1
+    new_version_id = str(uuid.uuid4())
+    new_slug = await _generate_unique_slug(db, active_version.title or form.title)
+    now = utcnow_iso()
+
+    old_fields = await _load_fields_with_options(db, active_version.id)
+    old_rules = await _load_rules(db, active_version.id)
+
+    statements: List[Tuple[str, Tuple[Any, ...]]] = [
+        ("UPDATE form_versions SET is_active = 0 WHERE form_id = ?", (str(form.id),)),
+        (
+            """
+            INSERT INTO form_versions (
+                id, form_id, version_number, title, description, status,
+                shareable_slug, is_published, is_active, published_at,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'draft', ?, 0, 1, NULL, ?, ?)
+            """,
+            (
+                new_version_id,
+                str(form.id),
+                next_version_number,
+                active_version.title or form.title,
+                active_version.description
+                if active_version.description is not None
+                else form.description,
+                new_slug,
+                now,
+                now,
+            ),
+        ),
+    ]
+
+    field_id_map: Dict[str, str] = {}
+    for f in old_fields:
+        new_fid = str(uuid.uuid4())
+        field_id_map[str(f.id)] = new_fid
+        statements.append(
+            (
+                """
+                INSERT INTO fields (
+                    id, form_version_id, name, label, field_type, placeholder,
+                    help_text, is_required, is_hidden, order_index,
+                    validation_config, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_fid,
+                    new_version_id,
+                    f.name,
+                    f.label,
+                    f.field_type,
+                    f.placeholder,
+                    f.help_text,
+                    f.is_required,
+                    f.is_hidden,
+                    f.order_index,
+                    json.dumps(f.validation_config or {}),
+                    now,
+                    now,
+                ),
+            )
+        )
+        for opt in f.options or []:
+            statements.append(
+                (
+                    """
+                    INSERT INTO field_options (
+                        id, field_id, label, value, order_index, is_default,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        new_fid,
+                        opt.label,
+                        opt.value,
+                        opt.order_index,
+                        opt.is_default,
+                        now,
+                        now,
+                    ),
                 )
-                db.add(opt)
-                options_created.append(opt)
+            )
 
-        form.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(db_field)
-
-        return FieldResponse(
-            id=db_field.id,
-            form_version_id=db_field.form_version_id,
-            name=db_field.name,
-            label=db_field.label,
-            field_type=db_field.field_type,
-            placeholder=db_field.placeholder,
-            help_text=db_field.help_text,
-            is_required=db_field.is_required,
-            is_hidden=db_field.is_hidden,
-            display_order=db_field.order_index,
-            validation_config=db_field.validation_config or {},
-            options=sorted(db_field.options, key=lambda o: o.order_index)
-        )
-
-    # -------------------------------------------------------------------------
-    # Update Field API (PUT /fields/{id})
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def update_field(
-        db: Session,
-        field_id: Union[str, uuid.UUID],
-        field_in: FieldUpdate
-    ) -> FieldResponse:
-        """
-        Update an existing question field (label, type, placeholder, required, options).
-        If the form is published, provisions a new draft version (v+1).
-        """
-        if isinstance(field_id, str):
-            try:
-                field_id = uuid.UUID(field_id)
-            except ValueError:
-                raise HTTPException(status_code=404, detail="Invalid Field UUID format.")
-
-        field = db.get(Field, field_id)
-        if not field:
-            raise HTTPException(status_code=404, detail=f"Field with ID '{field_id}' not found.")
-
-        version = db.get(FormVersion, field.form_version_id)
-        form = db.get(Form, version.form_id) if version else None
-
-        if form:
-            if form.status.lower() == "archived":
-                raise HTTPException(status_code=400, detail="Cannot update fields on an archived form.")
-            if form.status.lower() == "published":
-                draft_ver = FormService.ensure_draft_version(db, form)
-                matching = db.execute(
-                    select(Field).where(and_(Field.form_version_id == draft_ver.id, Field.name == field.name))
-                ).scalars().first()
-                if matching:
-                    field = matching
-
-        if field_in.label is not None:
-            field.label = field_in.label.strip()
-        if field_in.field_type is not None:
-            field.field_type = field_in.field_type.strip().lower()
-        if field_in.placeholder is not None:
-            field.placeholder = field_in.placeholder.strip() if field_in.placeholder else None
-        if field_in.help_text is not None:
-            field.help_text = field_in.help_text.strip() if field_in.help_text else None
-        if field_in.is_required is not None:
-            field.is_required = field_in.is_required
-        if field_in.is_hidden is not None:
-            field.is_hidden = field_in.is_hidden
-        if field_in.display_order is not None:
-            field.order_index = field_in.display_order
-        if field_in.validation_config is not None:
-            field.validation_config = field_in.validation_config
-
-        if field_in.options is not None:
-            # Replace options
-            del_stmt = select(FieldOption).where(FieldOption.field_id == field.id)
-            for old_o in db.execute(del_stmt).scalars().all():
-                db.delete(old_o)
-            db.flush()
-            for idx, opt_in in enumerate(field_in.options):
-                opt = FieldOption(
-                    field_id=field.id,
-                    label=opt_in.label.strip(),
-                    value=opt_in.value.strip(),
-                    order_index=opt_in.order_index if opt_in.order_index is not None else idx,
-                    is_default=opt_in.is_default
+    for r in old_rules:
+        mapped_trigger = field_id_map.get(str(r.trigger_field_id))
+        mapped_target = field_id_map.get(str(r.target_field_id))
+        if mapped_trigger and mapped_target:
+            statements.append(
+                (
+                    """
+                    INSERT INTO conditional_rules (
+                        id, form_version_id, name, trigger_field_id, operator,
+                        comparison_value, target_field_id, action, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(uuid.uuid4()),
+                        new_version_id,
+                        r.name,
+                        mapped_trigger,
+                        r.operator,
+                        r.comparison_value,
+                        mapped_target,
+                        r.action,
+                        now,
+                        now,
+                    ),
                 )
-                db.add(opt)
+            )
 
-        if form:
-            form.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(field)
+    statements.append(
+        (
+            "UPDATE forms SET status = 'draft', updated_at = ? WHERE id = ?",
+            (now, str(form.id)),
+        )
+    )
+    await db.batch(statements)
+    return await get_form_schema(db, form.id)
 
-        return FieldResponse(
-            id=field.id,
-            form_version_id=field.form_version_id,
-            name=field.name,
-            label=field.label,
-            field_type=field.field_type,
-            placeholder=field.placeholder,
-            help_text=field.help_text,
-            is_required=field.is_required,
-            is_hidden=field.is_hidden,
-            display_order=field.order_index,
-            validation_config=field.validation_config or {},
-            options=sorted(field.options, key=lambda o: o.order_index)
+
+async def get_form_versions(
+    db: D1Database, form_id: uuid.UUID
+) -> List[FormVersionSummary]:
+    form = await get_form_or_404(db, form_id)
+    rows = await db.fetch_all(
+        """
+        SELECT * FROM form_versions
+        WHERE form_id = ?
+        ORDER BY version_number DESC
+        """,
+        str(form.id),
+    )
+    return [FormVersionSummary.model_validate(version_from_row(r)) for r in rows]
+
+
+async def get_version_detail(
+    db: D1Database, form_id: uuid.UUID, version_id_or_number: str
+) -> FormVersionDetailResponse:
+    form = await get_form_or_404(db, form_id)
+    row = None
+    try:
+        parsed_uuid = uuid.UUID(str(version_id_or_number))
+        row = await db.fetch_one(
+            "SELECT * FROM form_versions WHERE form_id = ? AND id = ?",
+            str(form.id),
+            str(parsed_uuid),
+        )
+    except (ValueError, TypeError):
+        if str(version_id_or_number).isdigit():
+            row = await db.fetch_one(
+                "SELECT * FROM form_versions WHERE form_id = ? AND version_number = ?",
+                str(form.id),
+                int(version_id_or_number),
+            )
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Version '{version_id_or_number}' not found for form '{form_id}'.",
         )
 
-    # -------------------------------------------------------------------------
-    # Remove Field API (DELETE /fields/{id})
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def remove_field(db: Session, field_id: Union[str, uuid.UUID]) -> dict:
-        """
-        Remove field from draft form. Cascades options deletion.
-        """
-        if isinstance(field_id, str):
-            try:
-                field_id = uuid.UUID(field_id)
-            except ValueError:
-                raise HTTPException(status_code=404, detail="Invalid Field UUID format.")
+    version = version_from_row(row)
+    fields = await _load_fields_with_options(db, version.id)
+    rules = await _load_rules(db, version.id)
 
-        field = db.get(Field, field_id)
-        if not field:
-            raise HTTPException(status_code=404, detail=f"Field with ID '{field_id}' not found.")
+    return FormVersionDetailResponse(
+        id=version.id,
+        form_id=version.form_id,
+        version_number=version.version_number,
+        title=version.title,
+        description=version.description,
+        status=version.status,
+        is_active=version.is_active,
+        is_published=version.is_published,
+        published_at=version.published_at,
+        shareable_slug=version.shareable_slug,
+        created_at=version.created_at,
+        fields=[_serialize_field_response(f) for f in fields],
+        conditional_rules=[
+            {
+                "id": r.id,
+                "name": r.name,
+                "trigger_field_id": r.trigger_field_id,
+                "operator": r.operator,
+                "comparison_value": r.comparison_value,
+                "target_field_id": r.target_field_id,
+                "action": r.action,
+            }
+            for r in rules
+        ],
+    )
 
-        # Check form status
-        version = db.get(FormVersion, field.form_version_id)
-        if version:
-            form = db.get(Form, version.form_id)
-            if form:
-                if form.status.lower() == "archived":
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Cannot remove field from an archived form."
+
+async def generate_shareable_link(
+    db: D1Database, form_id: uuid.UUID
+) -> GenerateLinkResponse:
+    form = await get_form_or_404(db, form_id)
+    if form.status == "archived":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot generate public link for an archived form.",
+        )
+
+    row = await db.fetch_one(
+        """
+        SELECT * FROM form_versions
+        WHERE form_id = ? AND is_published = 1
+        ORDER BY is_active DESC, version_number DESC
+        LIMIT 1
+        """,
+        str(form.id),
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Form must be published before generating a shareable link.",
+        )
+
+    version = version_from_row(row)
+    return GenerateLinkResponse(
+        form_id=form.id,
+        version_id=version.id,
+        version_number=version.version_number,
+        shareable_slug=version.shareable_slug,
+        public_url=f"/public/{version.shareable_slug}",
+    )
+
+
+async def _get_published_version_by_slug(
+    db: D1Database, slug: str
+) -> SimpleNamespace:
+    row = await db.fetch_one(
+        """
+        SELECT fv.*, f.status AS parent_form_status
+        FROM form_versions fv
+        JOIN forms f ON f.id = fv.form_id
+        WHERE fv.shareable_slug = ?
+        LIMIT 1
+        """,
+        slug,
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Public form not found or is not currently published.",
+        )
+    if row.get("parent_form_status") == "archived" or row.get("status") == "archived":
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="This form has been archived and is no longer accepting submissions.",
+        )
+    latest_pub = await db.fetch_one(
+        """
+        SELECT * FROM form_versions
+        WHERE form_id = ? AND is_published = 1
+        ORDER BY is_active DESC, version_number DESC
+        LIMIT 1
+        """,
+        str(row["form_id"]),
+    )
+    if not latest_pub:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Public form not found or is not currently published.",
+        )
+    return version_from_row(latest_pub)
+
+
+async def get_public_form_by_slug(
+    db: D1Database, slug: str
+) -> PublicFormResponse:
+    version = await _get_published_version_by_slug(db, slug)
+    fields = await _load_fields_with_options(db, version.id)
+    rules = await _load_rules(db, version.id)
+
+    return PublicFormResponse(
+        title=version.title,
+        description=version.description,
+        version_number=version.version_number,
+        shareable_slug=version.shareable_slug,
+        fields=[
+            PublicField(
+                id=f.id,
+                name=f.name,
+                label=f.label,
+                field_type=f.field_type,
+                placeholder=f.placeholder,
+                help_text=f.help_text,
+                is_required=f.is_required,
+                display_order=f.order_index,
+                validation_config=f.validation_config or {},
+                options=[
+                    PublicFieldOption(
+                        label=o.label,
+                        value=o.value,
+                        order_index=o.order_index,
+                        is_default=o.is_default,
                     )
-                if form.status.lower() == "published":
-                    # Create new draft version (v+1) and delete field from new draft
-                    draft_ver = FormService.ensure_draft_version(db, form)
-                    matching_field = db.execute(
-                        select(Field).where(and_(Field.form_version_id == draft_ver.id, Field.name == field.name))
-                    ).scalars().first()
-                    if matching_field:
-                        field = matching_field
-
-        form_ver_id = field.form_version_id
-        db.delete(field)
-        db.commit()
-
-        # Recompact order_index for remaining fields
-        remaining_stmt = (
-            select(Field)
-            .where(Field.form_version_id == form_ver_id)
-            .order_by(Field.order_index.asc())
-        )
-        remaining = db.execute(remaining_stmt).scalars().all()
-        for idx, fld in enumerate(remaining):
-            fld.order_index = idx
-        db.commit()
-
-        return {"message": "Field and related options removed successfully.", "field_id": str(field_id)}
-
-    # -------------------------------------------------------------------------
-    # Reorder Fields API (PATCH /forms/{id}/reorder-fields)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def reorder_fields(
-        db: Session,
-        form_id: Union[str, uuid.UUID],
-        reorder_in: FieldReorderRequest
-    ) -> FormDetailResponse:
-        """
-        Accept new field sequence, update display_order values, and return updated schema.
-        If form is published, provisions a new draft version (v+1) first.
-        """
-        form = FormService.get_form_or_404(db, form_id)
-
-        if form.status.lower() == "archived":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Fields cannot be reordered on an archived form."
+                    for o in (f.options or [])
+                ],
             )
-
-        version = FormService.ensure_draft_version(db, form)
-        fields_stmt = select(Field).where(Field.form_version_id == version.id)
-        fields_map = {f.id: f for f in db.execute(fields_stmt).scalars().all()}
-        fields_by_name = {f.name: f for f in fields_map.values()}
-
-        if reorder_in.field_ids:
-            for idx, fid in enumerate(reorder_in.field_ids):
-                if fid in fields_map:
-                    fields_map[fid].order_index = idx
-                else:
-                    old_f = db.get(Field, fid)
-                    if old_f and old_f.name in fields_by_name:
-                        fields_by_name[old_f.name].order_index = idx
-        elif reorder_in.items:
-            for item in reorder_in.items:
-                if item.field_id in fields_map:
-                    fields_map[item.field_id].order_index = item.display_order
-                else:
-                    old_f = db.get(Field, item.field_id)
-                    if old_f and old_f.name in fields_by_name:
-                        fields_by_name[old_f.name].order_index = item.display_order
-
-        form.updated_at = datetime.now(timezone.utc)
-        db.commit()
-
-        return FormService.get_form_schema(db, form.id)
-
-    # -------------------------------------------------------------------------
-    # Conditional Rule Management APIs
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def create_conditional_rule(
-        db: Session,
-        form_id: Union[str, uuid.UUID],
-        rule_in: ConditionalRuleCreate
-    ) -> ConditionalRule:
-        """
-        Create a new conditional rule on the draft form version.
-        Enforces:
-        1. Both trigger_field_id and target_field_id exist in the same form version.
-        2. A rule cannot point to itself (trigger != target).
-        3. Operator in: equals, not_equals, contains, greater_than, is_empty.
-        4. Action in: show, hide, require.
-        """
-        form = FormService.get_form_or_404(db, form_id)
-
-        if form.status.lower() == "archived":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot add conditional rules to an archived form."
+            for f in fields
+        ],
+        conditional_rules=[
+            PublicRule(
+                trigger_field_id=r.trigger_field_id,
+                operator=r.operator,
+                comparison_value=r.comparison_value,
+                target_field_id=r.target_field_id,
+                action=r.action,
             )
+            for r in rules
+        ],
+    )
 
-        if form.status.lower() == "published":
-            version = FormService.ensure_draft_version(db, form)
-            trigger = db.get(Field, rule_in.trigger_field_id)
-            target = db.get(Field, rule_in.target_field_id)
-            if trigger and trigger.form_version_id != version.id:
-                matching_trig = db.execute(
-                    select(Field).where(and_(Field.form_version_id == version.id, Field.name == trigger.name))
-                ).scalars().first()
-                if matching_trig:
-                    rule_in.trigger_field_id = matching_trig.id
-            if target and target.form_version_id != version.id:
-                matching_targ = db.execute(
-                    select(Field).where(and_(Field.form_version_id == version.id, Field.name == target.name))
-                ).scalars().first()
-                if matching_targ:
-                    rule_in.target_field_id = matching_targ.id
-        else:
-            version = FormService.get_active_or_latest_version(db, form)
 
-        if rule_in.trigger_field_id == rule_in.target_field_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A conditional rule cannot target itself (trigger_field_id and target_field_id must be different)."
-            )
+async def start_public_session(
+    db: D1Database,
+    slug: str,
+    respondent_ip: Optional[str] = None,
+    user_agent: Optional[str] = None,
+    submitted_by_id: Optional[uuid.UUID] = None,
+) -> PublicStartResponse:
+    version = await _get_published_version_by_slug(db, slug)
+    session_id = uuid.uuid4()
+    token = str(uuid.uuid4())
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
 
-        trigger = db.get(Field, rule_in.trigger_field_id)
-        if not trigger or trigger.form_version_id != version.id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Trigger field '{rule_in.trigger_field_id}' does not exist in form version {version.version_number}."
-            )
-
-        target = db.get(Field, rule_in.target_field_id)
-        if not target or target.form_version_id != version.id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Target field '{rule_in.target_field_id}' does not exist in form version {version.version_number}."
-            )
-
-        rule = ConditionalRule(
-            form_version_id=version.id,
-            name=rule_in.name,
-            trigger_field_id=rule_in.trigger_field_id,
-            operator=rule_in.operator,
-            comparison_value=rule_in.comparison_value,
-            target_field_id=rule_in.target_field_id,
-            action=rule_in.action
-        )
-        db.add(rule)
-        form.updated_at = datetime.now(timezone.utc)
-        db.commit()
-        db.refresh(rule)
-        return rule
-
-    @staticmethod
-    def get_form_rules(
-        db: Session,
-        form_id: Union[str, uuid.UUID]
-    ) -> List[ConditionalRule]:
-        """Fetch all conditional rules for the form's active or draft version."""
-        form = FormService.get_form_or_404(db, form_id)
-        version = FormService.get_active_or_latest_version(db, form)
-        stmt = (
-            select(ConditionalRule)
-            .where(ConditionalRule.form_version_id == version.id)
-            .order_by(ConditionalRule.created_at.asc())
-        )
-        return list(db.execute(stmt).scalars().all())
-
-    @staticmethod
-    def update_conditional_rule(
-        db: Session,
-        rule_id: Union[str, uuid.UUID],
-        rule_in: ConditionalRuleUpdate
-    ) -> ConditionalRule:
-        """Update an existing conditional rule. Branches new draft version if form is published."""
-        if isinstance(rule_id, str):
-            try:
-                rule_id = uuid.UUID(rule_id)
-            except ValueError:
-                raise HTTPException(status_code=404, detail="Invalid Rule UUID format.")
-
-        rule = db.get(ConditionalRule, rule_id)
-        if not rule:
-            raise HTTPException(status_code=404, detail=f"Conditional rule with ID '{rule_id}' not found.")
-
-        version = db.get(FormVersion, rule.form_version_id)
-        old_trig_field = db.get(Field, rule.trigger_field_id)
-        old_targ_field = db.get(Field, rule.target_field_id)
-        if version:
-            form = db.get(Form, version.form_id)
-            if form:
-                if form.status.lower() == "archived":
-                    raise HTTPException(status_code=400, detail="Cannot update rules on an archived form.")
-                if form.status.lower() == "published":
-                    draft_ver = FormService.ensure_draft_version(db, form)
-                    draft_fields = list(
-                        db.execute(select(Field).where(Field.form_version_id == draft_ver.id)).scalars().all()
-                    )
-                    by_name = {f.name: f.id for f in draft_fields}
-                    cloned_trig_id = by_name.get(old_trig_field.name) if old_trig_field else None
-                    cloned_targ_id = by_name.get(old_targ_field.name) if old_targ_field else None
-
-                    matching = db.execute(
-                        select(ConditionalRule).where(
-                            and_(
-                                ConditionalRule.form_version_id == draft_ver.id,
-                                ConditionalRule.trigger_field_id == cloned_trig_id,
-                                ConditionalRule.target_field_id == cloned_targ_id,
-                                ConditionalRule.operator == rule.operator,
-                                ConditionalRule.action == rule.action
-                            )
-                        )
-                    ).scalars().first()
-                    if matching:
-                        rule = matching
-                        version = draft_ver
-
-                    if rule_in.trigger_field_id:
-                        req_trig = db.get(Field, rule_in.trigger_field_id)
-                        if req_trig and req_trig.name in by_name:
-                            rule_in.trigger_field_id = by_name[req_trig.name]
-                    if rule_in.target_field_id:
-                        req_targ = db.get(Field, rule_in.target_field_id)
-                        if req_targ and req_targ.name in by_name:
-                            rule_in.target_field_id = by_name[req_targ.name]
-
-        new_trigger_id = rule_in.trigger_field_id or rule.trigger_field_id
-        new_target_id = rule_in.target_field_id or rule.target_field_id
-        new_operator = rule_in.operator or rule.operator
-        new_action = rule_in.action or rule.action
-
-        if new_trigger_id == new_target_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="A conditional rule cannot target itself (trigger_field_id and target_field_id must be different)."
-            )
-
-        if version:
-            trigger = db.get(Field, new_trigger_id)
-            if not trigger or trigger.form_version_id != version.id:
-                raise HTTPException(status_code=400, detail="Trigger field does not exist in this form version.")
-            target = db.get(Field, new_target_id)
-            if not target or target.form_version_id != version.id:
-                raise HTTPException(status_code=400, detail="Target field does not exist in this form version.")
-
-        rule.trigger_field_id = new_trigger_id
-        rule.target_field_id = new_target_id
-        rule.operator = new_operator
-        rule.action = new_action
-        if rule_in.comparison_value is not None:
-            rule.comparison_value = rule_in.comparison_value
-        elif rule_in.operator == "is_empty":
-            rule.comparison_value = None
-        if rule_in.name is not None:
-            rule.name = rule_in.name
-
-        db.commit()
-        db.refresh(rule)
-        return rule
-
-    @staticmethod
-    def delete_conditional_rule(
-        db: Session,
-        rule_id: Union[str, uuid.UUID]
-    ) -> dict:
-        """Remove a conditional rule from PostgreSQL. Branches new draft version if form is published."""
-        if isinstance(rule_id, str):
-            try:
-                rule_id = uuid.UUID(rule_id)
-            except ValueError:
-                raise HTTPException(status_code=404, detail="Invalid Rule UUID format.")
-
-        rule = db.get(ConditionalRule, rule_id)
-        if not rule:
-            raise HTTPException(status_code=404, detail=f"Conditional rule with ID '{rule_id}' not found.")
-
-        version = db.get(FormVersion, rule.form_version_id)
-        if version:
-            form = db.get(Form, version.form_id)
-            if form:
-                if form.status.lower() == "archived":
-                    raise HTTPException(status_code=400, detail="Cannot delete rules from an archived form.")
-                if form.status.lower() == "published":
-                    old_trig = db.get(Field, rule.trigger_field_id)
-                    old_targ = db.get(Field, rule.target_field_id)
-                    draft_ver = FormService.ensure_draft_version(db, form)
-                    draft_fields = list(
-                        db.execute(select(Field).where(Field.form_version_id == draft_ver.id)).scalars().all()
-                    )
-                    by_name = {f.name: f.id for f in draft_fields}
-                    cloned_trig_id = by_name.get(old_trig.name) if old_trig else None
-                    cloned_targ_id = by_name.get(old_targ.name) if old_targ else None
-                    matching = db.execute(
-                        select(ConditionalRule).where(
-                            and_(
-                                ConditionalRule.form_version_id == draft_ver.id,
-                                ConditionalRule.trigger_field_id == cloned_trig_id,
-                                ConditionalRule.target_field_id == cloned_targ_id,
-                                ConditionalRule.operator == rule.operator,
-                                ConditionalRule.action == rule.action
-                            )
-                        )
-                    ).scalars().first()
-                    if matching:
-                        rule = matching
-
-        db.delete(rule)
-        db.commit()
-        return {"message": "Conditional rule removed successfully.", "rule_id": str(rule_id)}
-
-    # -------------------------------------------------------------------------
-    # Publish Form API (POST /forms/{id}/publish)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def publish_form(db: Session, form_id: Union[str, uuid.UUID]) -> FormDetailResponse:
+    await db.execute(
         """
-        Check form is draft, mark version as active, generate published snapshot,
-        and update form status to 'published'.
-        """
-        form = FormService.get_form_or_404(db, form_id)
+        INSERT INTO submissions (
+            id, form_version_id, submitted_by_id, status, respondent_ip,
+            user_agent, started_at, submitted_at, completion_time_seconds,
+            response_id, is_archived, archived_at, created_at, updated_at
+        ) VALUES (?, ?, ?, 'in_progress', ?, ?, ?, NULL, NULL, NULL, 0, NULL, ?, ?)
+        """,
+        str(session_id),
+        str(version.id),
+        str(submitted_by_id) if submitted_by_id else None,
+        respondent_ip,
+        user_agent,
+        now_iso,
+        now_iso,
+        now_iso,
+    )
 
-        if form.status.lower() != "draft":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Only draft forms can be published (current: '{form.status}')."
-            )
+    return PublicStartResponse(
+        session_id=session_id,
+        submission_token=token,
+        version_id=version.id,
+        status="in_progress",
+        started_at=now_dt,
+    )
 
-        # Deactivate all existing versions for this form
-        deactivate_stmt = select(FormVersion).where(FormVersion.form_id == form.id)
-        for ver in db.execute(deactivate_stmt).scalars().all():
-            ver.is_active = False
 
-        # Get latest version to publish
-        current_version = FormService.get_active_or_latest_version(db, form)
-        current_version.is_active = True
-        current_version.is_published = True
-        current_version.status = "published"
-        current_version.published_at = datetime.now(timezone.utc)
+def _split_response_storage(field_type: str, value: Any) -> Tuple[Optional[str], Optional[float], Optional[str]]:
+    if value is None:
+        return None, None, None
 
-        # Transition parent form status to published
-        form.status = "published"
-        form.updated_at = datetime.now(timezone.utc)
-
-        db.commit()
-        db.refresh(form)
-        return FormService.get_form_schema(db, form.id)
-
-    # -------------------------------------------------------------------------
-    # Create New Draft API (POST /forms/{id}/new-draft)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def create_new_draft(db: Session, form_id: Union[str, uuid.UUID]) -> FormDetailResponse:
-        """
-        Explicitly create a new draft version for a published form (POST /forms/{id}/new-draft).
-        """
-        form = FormService.get_form_or_404(db, form_id)
-        if form.status.lower() == "archived":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot create a new draft for an archived form."
-            )
-        FormService.ensure_draft_version(db, form)
-        return FormService.get_form_schema(db, form.id)
-
-    # -------------------------------------------------------------------------
-    # Version History API (GET /forms/{id}/versions)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def get_form_versions(
-        db: Session,
-        form_id: Union[str, uuid.UUID]
-    ) -> List[FormVersionSummary]:
-        """
-        Fetch all version snapshots for a form with publish dates and active status.
-        """
-        form = FormService.get_form_or_404(db, form_id)
-        stmt = (
-            select(FormVersion)
-            .where(FormVersion.form_id == form.id)
-            .order_by(FormVersion.version_number.desc())
-        )
-        versions = db.execute(stmt).scalars().all()
-        return [FormVersionSummary.model_validate(v) for v in versions]
-
-    # -------------------------------------------------------------------------
-    # List Forms with Search & Status Filtering
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def list_forms(
-        db: Session,
-        owner_id: Optional[uuid.UUID] = None,
-        search: Optional[str] = None,
-        status_filter: Optional[str] = None
-    ) -> List[FormResponse]:
-        """
-        List forms with optional user ownership, title search, and status filtering.
-        """
-        stmt = select(Form).where(Form.is_active.is_(True))
-
-        if owner_id:
-            stmt = stmt.where(Form.owner_id == owner_id)
-        if status_filter:
-            stmt = stmt.where(Form.status == status_filter.lower())
-        if search:
-            query_wildcard = f"%{search.strip().lower()}%"
-            stmt = stmt.where(
-                func.lower(Form.title).ilike(query_wildcard) |
-                func.lower(func.coalesce(Form.description, "")).ilike(query_wildcard)
-            )
-
-        stmt = stmt.order_by(Form.updated_at.desc())
-        forms = list(db.execute(stmt).scalars().all())
-        if not forms:
-            return []
-
-        results: List[FormResponse] = []
-        for f in forms:
-            ver = FormService.get_active_or_latest_version(db, f)
-            q_count = db.execute(
-                select(func.count(Field.id)).where(Field.form_version_id == ver.id)
-            ).scalar() or 0
-            results.append(
-                FormResponse(
-                    id=f.id,
-                    title=f.title,
-                    description=f.description,
-                    status=f.status,
-                    owner_id=f.owner_id,
-                    is_active=f.is_active,
-                    created_at=f.created_at,
-                    updated_at=f.updated_at,
-                    current_version_number=ver.version_number,
-                    version_number=ver.version_number,
-                    questions_count=q_count
-                )
-            )
-        return results
-
-    # -------------------------------------------------------------------------
-    # Read-Only Version Details API (GET /forms/{id}/versions/{v})
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def get_version_detail(
-        db: Session,
-        form_id: Union[str, uuid.UUID],
-        version_id_or_number: Union[str, uuid.UUID, int]
-    ) -> FormVersionDetailResponse:
-        """
-        Fetch full read-only snapshot of a specific form version including questions and rules.
-        """
-        form = FormService.get_form_or_404(db, form_id)
-
-        # Check if query by UUID or version integer
-        is_uuid = False
-        ver_uuid = None
-        if isinstance(version_id_or_number, uuid.UUID):
-            is_uuid = True
-            ver_uuid = version_id_or_number
-        elif isinstance(version_id_or_number, str):
-            try:
-                ver_uuid = uuid.UUID(version_id_or_number)
-                is_uuid = True
-            except ValueError:
-                is_uuid = False
-
-        if is_uuid:
-            stmt = select(FormVersion).where(
-                and_(FormVersion.form_id == form.id, FormVersion.id == ver_uuid)
-            )
-        else:
-            try:
-                ver_num = int(version_id_or_number)
-                stmt = select(FormVersion).where(
-                    and_(FormVersion.form_id == form.id, FormVersion.version_number == ver_num)
-                )
-            except ValueError:
-                raise HTTPException(status_code=404, detail="Invalid version identifier.")
-
-        version = db.execute(stmt).scalars().first()
-        if not version:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Version snapshot '{version_id_or_number}' not found for form '{form.title}'."
-            )
-
-        fields_stmt = (
-            select(Field)
-            .where(Field.form_version_id == version.id)
-            .options(selectinload(Field.options))
-            .order_by(Field.order_index.asc())
-        )
-        fields = list(db.execute(fields_stmt).scalars().all())
-
-        rules_stmt = select(ConditionalRule).where(ConditionalRule.form_version_id == version.id)
-        rules = list(db.execute(rules_stmt).scalars().all())
-
-        return FormVersionDetailResponse(
-            id=version.id,
-            form_id=version.form_id,
-            version_number=version.version_number,
-            title=version.title,
-            description=version.description,
-            status=version.status,
-            is_active=version.is_active,
-            is_published=version.is_published,
-            published_at=version.published_at,
-            shareable_slug=version.shareable_slug,
-            created_at=version.created_at,
-            fields=[
-                FieldResponse(
-                    id=f.id,
-                    form_version_id=f.form_version_id,
-                    name=f.name,
-                    label=f.label,
-                    field_type=f.field_type,
-                    placeholder=f.placeholder,
-                    help_text=f.help_text,
-                    is_required=f.is_required,
-                    is_hidden=f.is_hidden,
-                    display_order=f.order_index,
-                    validation_config=f.validation_config or {},
-                    options=sorted(f.options, key=lambda opt: opt.order_index)
-                )
-                for f in fields
-            ],
-            conditional_rules=[
-                ConditionalRuleResponse(
-                    id=r.id,
-                    name=r.name,
-                    trigger_field_id=r.trigger_field_id,
-                    operator=r.operator,
-                    comparison_value=r.comparison_value,
-                    target_field_id=r.target_field_id,
-                    action=r.action
-                )
-                for r in rules
-            ]
-        )
-
-    # -------------------------------------------------------------------------
-    # Generate Public Shareable Form Link (POST /forms/{id}/generate-link)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def generate_shareable_link(
-        db: Session,
-        form_id: Union[str, uuid.UUID]
-    ) -> GenerateLinkResponse:
-        """
-        Verify the form is published (not draft or archived), ensure a unique shareable_slug
-        exists on the active FormVersion, and return the shareable slug & public URL.
-        """
-        form = FormService.get_form_or_404(db, form_id)
-
-        if form.status.lower() == "archived":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot generate shareable link for an archived form."
-            )
-        if form.status.lower() != "published":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Form must be published before generating a public shareable link (current status: '{form.status}')."
-            )
-
-        # Locate the active published version
-        stmt = (
-            select(FormVersion)
-            .where(and_(FormVersion.form_id == form.id, FormVersion.is_active.is_(True), FormVersion.is_published.is_(True)))
-            .order_by(FormVersion.version_number.desc())
-        )
-        active_ver = db.execute(stmt).scalars().first()
-        if not active_ver:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No active published version snapshot found for this form."
-            )
-
-        if not active_ver.shareable_slug:
-            active_ver.shareable_slug = uuid.uuid4().hex[:12]
-            db.commit()
-            db.refresh(active_ver)
-
-        return GenerateLinkResponse(
-            form_id=form.id,
-            version_id=active_ver.id,
-            version_number=active_ver.version_number,
-            shareable_slug=active_ver.shareable_slug,
-            public_url=f"/app?public={active_ver.shareable_slug}"
-        )
-
-    # -------------------------------------------------------------------------
-    # Public Form Retrieval (GET /public/forms/{slug})
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def _resolve_published_version_by_slug(db: Session, slug: str) -> Tuple[Form, FormVersion]:
-        """
-        Shared helper resolving a public shareable slug (or UUID) to its active published Form & FormVersion.
-        Raises 404 if invalid, 410 if archived, or 403 if still in draft.
-        """
-        slug_clean = slug.strip()
-        version = None
+    ftype = field_type.lower()
+    if ftype in ("number", "rating"):
         try:
-            ver_uuid = uuid.UUID(slug_clean)
-            version = db.get(FormVersion, ver_uuid)
-            if not version:
-                form_obj = db.get(Form, ver_uuid)
-                if form_obj and form_obj.status.lower() == "published":
-                    stmt_active = (
-                        select(FormVersion)
-                        .where(and_(FormVersion.form_id == form_obj.id, FormVersion.is_active.is_(True), FormVersion.is_published.is_(True)))
-                        .order_by(FormVersion.version_number.desc())
-                    )
-                    version = db.execute(stmt_active).scalars().first()
-        except (ValueError, AttributeError):
-            pass
+            num_val = float(value)
+            return str(value), num_val, None
+        except (ValueError, TypeError):
+            return str(value), None, None
 
-        if not version:
-            stmt = select(FormVersion).where(FormVersion.shareable_slug == slug_clean)
-            version = db.execute(stmt).scalars().first()
+    if isinstance(value, (list, dict)):
+        return json.dumps(value), None, json.dumps(value)
 
-        if not version:
+    return str(value), None, None
+
+
+async def submit_public_response(
+    db: D1Database,
+    slug: str,
+    submission_in: PublicSubmissionCreate,
+    respondent_ip: Optional[str] = None,
+    user_agent: Optional[str] = None,
+    submitted_by_id: Optional[uuid.UUID] = None,
+):
+    version = await _get_published_version_by_slug(db, slug)
+    fields = await _load_fields_with_options(db, version.id)
+    rules = await _load_rules(db, version.id)
+
+    field_by_id = {f.id: f for f in fields}
+    submitted_values: Dict[uuid.UUID, Any] = {}
+    for item in submission_in.responses:
+        if item.field_id not in field_by_id:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Form not found: the public link '{slug_clean}' is invalid or does not exist."
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unknown field ID '{item.field_id}' for form version '{version.id}'.",
             )
+        submitted_values[item.field_id] = item.value
 
-        form = db.get(Form, version.form_id)
-        if not form or not form.is_active or form.status.lower() == "archived" or version.status.lower() == "archived":
-            raise HTTPException(
-                status_code=status.HTTP_410_GONE,
-                detail="This form has been archived and is no longer accepting submissions."
-            )
+    visibility_map, required_map = compute_form_state(rules, fields, submitted_values)
 
-        if form.status.lower() == "published" and not version.is_active:
-            stmt_active = (
-                select(FormVersion)
-                .where(and_(FormVersion.form_id == form.id, FormVersion.is_active.is_(True), FormVersion.is_published.is_(True)))
-                .order_by(FormVersion.version_number.desc())
-            )
-            active_ver = db.execute(stmt_active).scalars().first()
-            if active_ver:
-                version = active_ver
+    errors: Dict[str, str] = {}
+    for field in fields:
+        is_vis = visibility_map.get(field.id, not field.is_hidden)
+        is_req = required_map.get(field.id, field.is_required)
+        val = submitted_values.get(field.id)
+        err = validate_field_value(field, val, is_required=is_req, is_visible=is_vis)
+        if err:
+            errors[str(field.id)] = err
 
-        if not version.is_published:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This form is currently in draft status and not yet open for public submissions."
-            )
-
-        return form, version
-
-    @staticmethod
-    def _generate_unique_response_id(db: Session) -> str:
-        """Generate a unique human-readable tracking code (e.g. RESP-A82K91)."""
-        resp_code = f"RESP-{uuid.uuid4().hex[:6].upper()}"
-        while db.query(Submission).filter(Submission.response_id == resp_code).first() is not None:
-            resp_code = f"RESP-{uuid.uuid4().hex[:6].upper()}"
-        return resp_code
-
-    @staticmethod
-    def get_public_form_by_slug(db: Session, slug: str) -> PublicFormResponse:
-        """
-        Public unauthenticated retrieval: looks up FormVersion by shareable_slug.
-        Validates availability (404 for missing/invalid, 410 for archived, 403 for unpublished).
-        Returns ONLY sanitized public fields with ZERO admin/owner metadata.
-        """
-        _, version = FormService._resolve_published_version_by_slug(db, slug)
-
-        # Load fields and options
-        fields_stmt = (
-            select(Field)
-            .where(Field.form_version_id == version.id)
-            .options(selectinload(Field.options))
-            .order_by(Field.order_index.asc())
-        )
-        fields = list(db.execute(fields_stmt).scalars().all())
-
-        # Load conditional rules
-        rules_stmt = select(ConditionalRule).where(ConditionalRule.form_version_id == version.id)
-        rules = list(db.execute(rules_stmt).scalars().all())
-
-        return PublicFormResponse(
-            title=version.title,
-            description=version.description,
-            version_number=version.version_number,
-            shareable_slug=version.shareable_slug,
-            fields=[
-                PublicField(
-                    id=f.id,
-                    name=f.name,
-                    label=f.label,
-                    field_type=f.field_type,
-                    placeholder=f.placeholder,
-                    help_text=f.help_text,
-                    is_required=f.is_required,
-                    display_order=f.order_index,
-                    validation_config=f.validation_config or {},
-                    options=[
-                        PublicFieldOption(
-                            label=opt.label,
-                            value=opt.value,
-                            order_index=opt.order_index,
-                            is_default=opt.is_default
-                        )
-                        for opt in sorted(f.options, key=lambda o: o.order_index)
-                    ]
-                )
-                for f in fields
-            ],
-            conditional_rules=[
-                PublicRule(
-                    trigger_field_id=r.trigger_field_id,
-                    operator=r.operator,
-                    comparison_value=r.comparison_value,
-                    target_field_id=r.target_field_id,
-                    action=r.action
-                )
-                for r in rules
-            ]
+    if errors:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"detail": "Form validation failed.", "errors": errors},
         )
 
-    # -------------------------------------------------------------------------
-    # Start Session Tracking (POST /public/forms/{slug}/start)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def start_public_session(
-        db: Session,
-        slug: str,
-        respondent_ip: Optional[str] = None,
-        user_agent: Optional[str] = None,
-        submitted_by_id: Optional[uuid.UUID] = None
-    ) -> PublicStartResponse:
-        """
-        Records when a respondent opens a public form, creating an `incomplete`
-        submission record with `started_at = now()` for accurate completion rate metrics.
-        """
-        _, version = FormService._resolve_published_version_by_slug(db, slug)
-        now = datetime.now(timezone.utc)
-        resp_code = FormService._generate_unique_response_id(db)
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+    response_id = await _generate_unique_response_id(db)
 
-        submission = Submission(
-            form_version_id=version.id,
-            submitted_by_id=submitted_by_id,
-            status="incomplete",
-            response_id=resp_code,
-            respondent_ip=respondent_ip,
-            user_agent=user_agent,
-            started_at=now,
-            submitted_at=None
-        )
-        db.add(submission)
-        db.commit()
-        db.refresh(submission)
-
-        return PublicStartResponse(
-            session_id=submission.id,
-            submission_token=str(submission.id),
-            version_id=version.id,
-            status=submission.status,
-            started_at=submission.started_at or now
+    existing_session = None
+    if submission_in.session_id:
+        existing_session = await db.fetch_one(
+            """
+            SELECT * FROM submissions
+            WHERE id = ? AND form_version_id = ? AND status = 'in_progress'
+            """,
+            str(submission_in.session_id),
+            str(version.id),
         )
 
-    # -------------------------------------------------------------------------
-    # Public Form Submission (POST /public/forms/{slug}/submit)
-    # -------------------------------------------------------------------------
-    @staticmethod
-    def submit_public_response(
-        db: Session,
-        slug: str,
-        submission_in: PublicSubmissionCreate,
-        respondent_ip: Optional[str] = None,
-        user_agent: Optional[str] = None,
-        submitted_by_id: Optional[uuid.UUID] = None
-    ) -> PublicSubmissionResponse:
-        """
-        Validates form availability and mandatory question requirements,
-        then creates or completes real records in PostgreSQL `submissions` and `response_values`.
-        """
-        form, version = FormService._resolve_published_version_by_slug(db, slug)
+    completion_seconds = submission_in.completion_time_seconds
+    if completion_seconds is None and existing_session and existing_session.get("started_at"):
+        started_dt = parse_dt(existing_session["started_at"])
+        if started_dt:
+            completion_seconds = max(0, int((now_dt - started_dt).total_seconds()))
 
-        # Retrieve all fields for this form version with options
-        fields_stmt = (
-            select(Field)
-            .where(Field.form_version_id == version.id)
-            .options(selectinload(Field.options))
-            .order_by(Field.order_index.asc())
+    statements: List[Tuple[str, Tuple[Any, ...]]] = []
+    if existing_session:
+        submission_id = str(existing_session["id"])
+        statements.append(
+            (
+                """
+                UPDATE submissions SET
+                    status = 'submitted',
+                    submitted_at = ?,
+                    completion_time_seconds = ?,
+                    response_id = ?,
+                    respondent_ip = COALESCE(respondent_ip, ?),
+                    user_agent = COALESCE(user_agent, ?),
+                    submitted_by_id = COALESCE(submitted_by_id, ?),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    now_iso,
+                    completion_seconds,
+                    response_id,
+                    respondent_ip,
+                    user_agent,
+                    str(submitted_by_id) if submitted_by_id else None,
+                    now_iso,
+                    submission_id,
+                ),
+            )
         )
-        fields_list = list(db.execute(fields_stmt).scalars().all())
-        fields_map = {f.id: f for f in fields_list}
-
-        # Retrieve all conditional rules for this form version
-        rules_stmt = select(ConditionalRule).where(ConditionalRule.form_version_id == version.id)
-        rules_list = list(db.execute(rules_stmt).scalars().all())
-
-        # Index submitted responses by field_id
-        submitted_values = {item.field_id: item.value for item in submission_in.responses}
-
-        # 1. Evaluate conditional engine to compute dynamic visibility and requirement
-        visibility_map, required_map = compute_form_state(
-            rules=rules_list,
-            fields=fields_list,
-            submitted_values=submitted_values
+        statements.append(
+            ("DELETE FROM response_values WHERE submission_id = ?", (submission_id,))
         )
-
-        # 2. Server-side validation for every field
-        errors: Dict[str, str] = {}
-        for f in fields_list:
-            fid = f.id
-            is_vis = visibility_map.get(fid, not f.is_hidden)
-            is_req = required_map.get(fid, f.is_required)
-            val = submitted_values.get(fid)
-
-            field_err = validate_field_value(
-                field=f,
-                value=val,
-                is_required=is_req,
-                is_visible=is_vis
+    else:
+        submission_id = str(uuid.uuid4())
+        statements.append(
+            (
+                """
+                INSERT INTO submissions (
+                    id, form_version_id, submitted_by_id, status, respondent_ip,
+                    user_agent, started_at, submitted_at, completion_time_seconds,
+                    response_id, is_archived, archived_at, created_at, updated_at
+                ) VALUES (?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+                """,
+                (
+                    submission_id,
+                    str(version.id),
+                    str(submitted_by_id) if submitted_by_id else None,
+                    respondent_ip,
+                    user_agent,
+                    now_iso,
+                    now_iso,
+                    completion_seconds,
+                    response_id,
+                    now_iso,
+                    now_iso,
+                ),
             )
-            if field_err:
-                errors[str(fid)] = field_err
-
-        # 3. If any validation or conditional errors occur, reject with structured HTTP 422
-        if errors:
-            missing_labels = [
-                f.label for f in fields_list
-                if str(f.id) in errors and "required" in errors[str(f.id)].lower()
-            ]
-            detail_msg = (
-                f"Please provide answers for required questions: {', '.join(missing_labels)}"
-                if missing_labels
-                else "Validation failed for one or more fields."
-            )
-            return JSONResponse(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                content={
-                    "errors": errors,
-                    "detail": detail_msg
-                }
-            )
-
-        now = datetime.now(timezone.utc)
-
-        # Check if completing an existing started session
-        target_session_id = submission_in.session_id
-        if not target_session_id and submission_in.submission_token:
-            try:
-                target_session_id = uuid.UUID(str(submission_in.submission_token).strip())
-            except ValueError:
-                target_session_id = None
-
-        submission = None
-        if target_session_id:
-            existing_sub = db.get(Submission, target_session_id)
-            if existing_sub and existing_sub.status in ("incomplete", "started", "in_progress"):
-                existing_ver = db.get(FormVersion, existing_sub.form_version_id)
-                if existing_ver and existing_ver.form_id == form.id:
-                    submission = existing_sub
-
-        if submission:
-            submission.form_version_id = version.id
-            submission.status = "submitted"
-            submission.submitted_at = now
-            if submitted_by_id:
-                submission.submitted_by_id = submitted_by_id
-            if respondent_ip:
-                submission.respondent_ip = respondent_ip
-            if user_agent:
-                submission.user_agent = user_agent
-            if not submission.response_id:
-                submission.response_id = FormService._generate_unique_response_id(db)
-            if submission_in.completion_time_seconds is not None:
-                submission.completion_time_seconds = submission_in.completion_time_seconds
-            elif submission.started_at:
-                started_utc = submission.started_at
-                if started_utc.tzinfo is None:
-                    started_utc = started_utc.replace(tzinfo=timezone.utc)
-                submission.completion_time_seconds = max(0, int((now - started_utc).total_seconds()))
-        else:
-            resp_code = FormService._generate_unique_response_id(db)
-            inferred_start = (
-                now - timedelta(seconds=submission_in.completion_time_seconds)
-                if submission_in.completion_time_seconds is not None
-                else now
-            )
-            submission = Submission(
-                form_version_id=version.id,
-                submitted_by_id=submitted_by_id,
-                status="submitted",
-                response_id=resp_code,
-                respondent_ip=respondent_ip,
-                user_agent=user_agent,
-                started_at=inferred_start,
-                completion_time_seconds=submission_in.completion_time_seconds,
-                submitted_at=now
-            )
-            db.add(submission)
-
-        db.flush()
-
-        # Persist granular field response values (only for visible fields)
-        for item in submission_in.responses:
-            if item.field_id not in fields_map:
-                continue
-            if not visibility_map.get(item.field_id, True):
-                continue
-            val = item.value
-            if val is None or (isinstance(val, str) and not val.strip()):
-                continue
-
-            # If this is a file upload response, associate submission_id on uploaded_files
-            if isinstance(val, str) and ("uploads/" in val or "_" in val):
-                stored_key = val.replace("uploads/", "").strip()
-                up_file = db.query(UploadedFile).filter(
-                    (UploadedFile.stored_name == stored_key) | (UploadedFile.file_path == val)
-                ).first()
-                if up_file:
-                    up_file.submission_id = submission.id
-                    if not up_file.form_id:
-                        up_file.form_id = form.id
-
-            rv = ResponseValue(
-                submission_id=submission.id,
-                field_id=item.field_id
-            )
-            if isinstance(val, (int, float)):
-                rv.value_number = Decimal(str(val))
-                rv.value_text = str(val)
-            elif isinstance(val, (list, dict)):
-                rv.value_json = val
-                import json
-                rv.value_text = json.dumps(val)
-            else:
-                rv.value_text = str(val) if val is not None else None
-
-            db.add(rv)
-
-        db.commit()
-        db.refresh(submission)
-
-        return PublicSubmissionResponse(
-            submission_id=submission.id,
-            response_id=submission.response_id or "",
-            status=submission.status,
-            submitted_at=submission.submitted_at or now,
-            completion_time_seconds=submission.completion_time_seconds,
-            message="Form submitted successfully"
         )
 
-    def get_form_submissions(
-        self,
-        db: Session,
-        form_id: uuid.UUID,
-        current_user: Optional[Any] = None
-    ) -> FormSubmissionsListResponse:
-        """
-        Fetch all completed respondent submissions for a form across all published versions.
-        Used by the Admin Response Viewer.
-        """
-        form = db.get(Form, form_id)
-        if not form:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Form with ID '{form_id}' not found."
+    for field in fields:
+        is_vis = visibility_map.get(field.id, not field.is_hidden)
+        if not is_vis or field.id not in submitted_values:
+            continue
+        raw_val = submitted_values[field.id]
+        if raw_val is None or raw_val == "" or raw_val == []:
+            continue
+
+        val_text, val_num, val_json = _split_response_storage(field.field_type, raw_val)
+        statements.append(
+            (
+                """
+                INSERT INTO response_values (
+                    id, submission_id, field_id, value_text, value_number,
+                    value_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    submission_id,
+                    str(field.id),
+                    val_text,
+                    val_num,
+                    val_json,
+                    now_iso,
+                    now_iso,
+                ),
             )
-
-        if current_user and form.created_by != current_user.id and not getattr(current_user, "is_superuser", False):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have permission to view submissions for this form."
-            )
-
-        # Get all versions for this form
-        versions = db.query(FormVersion).filter(FormVersion.form_id == form.id).all()
-        version_map = {v.id: v for v in versions}
-
-        # Get all fields for these versions
-        fields_stmt = (
-            select(Field)
-            .where(Field.form_version_id.in_([v.id for v in versions]))
-            .order_by(Field.order_index.asc())
-        )
-        all_fields = list(db.execute(fields_stmt).scalars().all())
-        field_map = {f.id: f for f in all_fields}
-
-        # Query completed submissions for this form's versions
-        subs = (
-            db.query(Submission)
-            .filter(
-                and_(
-                    Submission.form_version_id.in_([v.id for v in versions]),
-                    Submission.status == "submitted"
-                )
-            )
-            .order_by(Submission.submitted_at.desc())
-            .all()
         )
 
-        sub_items = []
-        durations = []
-
-        # Preload uploaded files mapped by submission_id and stored_name
-        up_files = db.query(UploadedFile).filter(
-            (UploadedFile.form_id == form.id) | (UploadedFile.submission_id.in_([s.id for s in subs]))
-        ).all()
-        file_by_name = {f.stored_name: f for f in up_files}
-        file_by_path = {f.file_path: f for f in up_files}
-
-        for sub in subs:
-            if sub.completion_time_seconds is not None:
-                durations.append(sub.completion_time_seconds)
-
-            ver = version_map.get(sub.form_version_id)
-            ver_num = ver.version_number if ver else 1
-
-            rv_stmt = select(ResponseValue).where(ResponseValue.submission_id == sub.id)
-            rv_list = list(db.execute(rv_stmt).scalars().all())
-
-            field_answers = []
-            for rv in rv_list:
-                f_obj = field_map.get(rv.field_id)
-                f_label = f_obj.label if f_obj else f"Field {str(rv.field_id)[:6]}"
-                f_type = f_obj.field_type if f_obj else "text"
-
-                val: Any = rv.value_text
-                if rv.value_json is not None:
-                    val = rv.value_json
-                elif rv.value_number is not None:
-                    val = float(rv.value_number)
-
-                # Check if this answer is a file upload
-                file_id = None
-                file_name = None
-                file_size = None
-                if f_type == "file_upload" or (isinstance(val, str) and ("uploads/" in val or "_" in val)):
-                    stored_key = str(val).replace("uploads/", "").strip()
-                    matched_file = file_by_name.get(stored_key) or file_by_path.get(str(val))
-                    if matched_file:
-                        file_id = matched_file.id
-                        file_name = matched_file.original_name
-                        file_size = matched_file.file_size
-
-                field_answers.append(
-                    SubmissionFieldResponseItem(
-                        field_id=rv.field_id,
-                        label=f_label,
-                        field_type=f_type,
-                        value=val,
-                        file_id=file_id,
-                        file_name=file_name,
-                        file_size=file_size
-                    )
-                )
-
-            resp_id_display = sub.response_id or f"RESP-{str(sub.id)[:6].upper()}"
-            sub_items.append(
-                SubmissionDetailItem(
-                    submission_id=sub.id,
-                    response_id=resp_id_display,
-                    version_id=sub.form_version_id,
-                    version_number=ver_num,
-                    status=sub.status,
-                    submitted_at=sub.submitted_at,
-                    completion_time_seconds=sub.completion_time_seconds,
-                    respondent_ip=sub.respondent_ip,
-                    responses=field_answers
+        if field.field_type.lower() == "file_upload":
+            file_lookup = str(raw_val).strip()
+            statements.append(
+                (
+                    """
+                    UPDATE uploaded_files
+                    SET submission_id = ?, form_id = COALESCE(form_id, ?), updated_at = ?
+                    WHERE id = ? OR file_path = ? OR stored_name = ?
+                    """,
+                    (submission_id, str(version.form_id), now_iso, file_lookup, file_lookup, file_lookup),
                 )
             )
 
-        avg_duration = round(sum(durations) / len(durations), 1) if durations else None
+    await db.batch(statements)
 
+    return PublicSubmissionResponse(
+        submission_id=uuid.UUID(submission_id),
+        response_id=response_id,
+        status="submitted",
+        submitted_at=now_dt,
+        completion_time_seconds=completion_seconds,
+        message="Form submitted successfully.",
+    )
+
+
+async def get_form_submissions(
+    db: D1Database, form_id: uuid.UUID, current_user: Any = None
+) -> FormSubmissionsListResponse:
+    form = await get_form_or_404(db, form_id)
+
+    sub_rows = await db.fetch_all(
+        """
+        SELECT s.*, fv.version_number
+        FROM submissions s
+        JOIN form_versions fv ON fv.id = s.form_version_id
+        WHERE fv.form_id = ? AND s.status = 'submitted'
+        ORDER BY COALESCE(s.submitted_at, s.created_at) DESC
+        """,
+        str(form.id),
+    )
+
+    if not sub_rows:
         return FormSubmissionsListResponse(
             form_id=form.id,
             form_title=form.title,
-            total_submissions=len(sub_items),
-            average_completion_time_seconds=avg_duration,
-            submissions=sub_items
+            total_submissions=0,
+            average_completion_time_seconds=None,
+            submissions=[],
         )
 
+    sub_ids = [str(r["id"]) for r in sub_rows]
+    rv_rows = await db.fetch_all(
+        """
+        SELECT rv.*, f.name AS field_name, f.label AS field_label, f.field_type AS field_type, f.order_index
+        FROM response_values rv
+        JOIN fields f ON f.id = rv.field_id
+        WHERE rv.submission_id IN (SELECT value FROM json_each(?))
+        ORDER BY f.order_index ASC
+        """,
+        json.dumps(sub_ids),
+    )
 
-# Singleton service instance
-form_service = FormService()
+    file_rows = await db.fetch_all(
+        """
+        SELECT * FROM uploaded_files
+        WHERE submission_id IN (SELECT value FROM json_each(?))
+        """,
+        json.dumps(sub_ids),
+    )
+    files_lookup: Dict[str, SimpleNamespace] = {}
+    for fr in file_rows:
+        f_ns = uploaded_file_from_row(fr)
+        files_lookup[str(f_ns.id)] = f_ns
+        files_lookup[f_ns.file_path] = f_ns
+        files_lookup[f_ns.stored_name] = f_ns
+
+    rv_by_sub: Dict[str, List[SubmissionFieldResponseItem]] = {}
+    for rv in rv_rows:
+        sid = str(rv["submission_id"])
+        ftype = rv["field_type"]
+        val_json = parse_json(rv.get("value_json"), None)
+        val: Any = rv.get("value_text")
+        if val_json is not None:
+            val = val_json
+        elif rv.get("value_number") is not None:
+            num = float(rv["value_number"])
+            val = int(num) if num.is_integer() else num
+
+        file_id = None
+        file_name = None
+        file_size = None
+        if ftype == "file_upload" and rv.get("value_text"):
+            f_ns = files_lookup.get(str(rv["value_text"]))
+            if f_ns:
+                file_id = f_ns.id
+                file_name = f_ns.original_name
+                file_size = f_ns.file_size
+
+        rv_by_sub.setdefault(sid, []).append(
+            SubmissionFieldResponseItem(
+                field_id=parse_uuid(rv["field_id"]),
+                label=rv["field_label"],
+                field_type=ftype,
+                value=val,
+                file_id=file_id,
+                file_name=file_name,
+                file_size=file_size,
+            )
+        )
+
+    completion_times = [
+        float(r["completion_time_seconds"])
+        for r in sub_rows
+        if r.get("completion_time_seconds") is not None
+    ]
+    avg_time = (
+        round(sum(completion_times) / len(completion_times), 2)
+        if completion_times
+        else None
+    )
+
+    submissions_list: List[SubmissionDetailItem] = []
+    for r in sub_rows:
+        s_ns = submission_from_row(r)
+        submissions_list.append(
+            SubmissionDetailItem(
+                submission_id=s_ns.id,
+                response_id=s_ns.response_id or str(s_ns.id),
+                version_id=s_ns.form_version_id,
+                version_number=int(r["version_number"]),
+                status=s_ns.status,
+                is_archived=s_ns.is_archived,
+                archived_at=s_ns.archived_at,
+                started_at=s_ns.started_at,
+                submitted_at=s_ns.submitted_at,
+                completion_time_seconds=s_ns.completion_time_seconds,
+                respondent_ip=s_ns.respondent_ip,
+                responses=rv_by_sub.get(str(s_ns.id), []),
+            )
+        )
+
+    return FormSubmissionsListResponse(
+        form_id=form.id,
+        form_title=form.title,
+        total_submissions=len(submissions_list),
+        average_completion_time_seconds=avg_time,
+        submissions=submissions_list,
+    )
+
+
+form_service = SimpleNamespace(
+    get_form_or_404=get_form_or_404,
+    create_form=create_form,
+    list_forms=list_forms,
+    get_form_schema=get_form_schema,
+    update_form=update_form,
+    archive_form=archive_form,
+    add_field=add_field,
+    update_field=update_field,
+    remove_field=remove_field,
+    reorder_fields=reorder_fields,
+    create_conditional_rule=create_conditional_rule,
+    get_form_rules=get_form_rules,
+    update_conditional_rule=update_conditional_rule,
+    delete_conditional_rule=delete_conditional_rule,
+    publish_form=publish_form,
+    create_new_draft=create_new_draft,
+    get_form_versions=get_form_versions,
+    get_version_detail=get_version_detail,
+    generate_shareable_link=generate_shareable_link,
+    get_public_form_by_slug=get_public_form_by_slug,
+    start_public_session=start_public_session,
+    submit_public_response=submit_public_response,
+    get_form_submissions=get_form_submissions,
+)

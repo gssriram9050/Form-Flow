@@ -17,7 +17,7 @@
 
 ## Cloudflare Deployment (`cloudflare` branch)
 
-- **Live Deployment:** Pending deployment (URL will be added once live). The `main` branch remains the original PostgreSQL + SQLAlchemy version; `cloudflare` adapts only the hosting integration layer with zero UI or business-logic changes.
+- **Live Deployment:** [https://formflow.gssriram.workers.dev/](https://formflow.gssriram.workers.dev/) ([App](https://formflow.gssriram.workers.dev/app) • [API Docs](https://formflow.gssriram.workers.dev/docs)). The `main` branch remains the original PostgreSQL + SQLAlchemy version; `cloudflare` adapts only the hosting integration layer with zero UI or business-logic changes.
 - **Why Cloudflare Free Tier:** Always-online hosting with no payment card required, hard-capped free daily quotas (no surprise bills), and unlimited free static asset requests.
 
 | Component | Change on `cloudflare` | Reason |

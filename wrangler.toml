@@ -36,3 +36,9 @@ migrations_dir = "migrations"
 [[kv_namespaces]]
 binding = "UPLOADS"
 id = "556e73d44dbc49b7b7522c0e75348402"
+
+[observability]
+[observability.logs]
+enabled = true
+invocation_logs = true
+

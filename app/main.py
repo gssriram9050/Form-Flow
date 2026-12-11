@@ -956,13 +956,24 @@ app.add_middleware(
 )
 
 
-@app.middleware("http")
-async def bind_worker_env_middleware(request: Request, call_next):
-    token = set_request_env(request.scope.get("env"))
-    try:
-        return await call_next(request)
-    finally:
-        reset_request_env(token)
+class WorkerEnvMiddleware:
+    """Pure ASGI middleware that binds request.scope['env'] per request without BaseHTTPMiddleware overhead."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            token = set_request_env(scope.get("env"))
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                reset_request_env(token)
+        else:
+            await self.app(scope, receive, send)
+
+
+app.add_middleware(WorkerEnvMiddleware)
 
 
 async def _fetch_static_asset(request: Request, asset_path: str) -> Response:

@@ -115,7 +115,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "workers-py" },
+    { name = "workers-py", specifier = ">=1.9.0" },
     { name = "workers-runtime-sdk" },
 ]
 

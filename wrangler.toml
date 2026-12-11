@@ -30,9 +30,9 @@ run_worker_first = [
 [[d1_databases]]
 binding = "DB"
 database_name = "formflow-db"
-database_id = "local-dev-placeholder"
+database_id = "7dfdfeea-84c6-49dd-9b4b-3e3c2951fd31"
 migrations_dir = "migrations"
 
 [[kv_namespaces]]
 binding = "UPLOADS"
-id = "local-dev-placeholder"
+id = "556e73d44dbc49b7b7522c0e75348402"

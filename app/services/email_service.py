@@ -65,31 +65,6 @@ def _format_ip_display(ip_address: Optional[str]) -> str:
     return clean[:64]
 
 
-def _render_brand_emblem_html() -> str:
-    """Render an email-client-safe FormFlow workflow node mark without <svg> tags."""
-    return (
-        '<table role="presentation" cellspacing="0" cellpadding="0" style="display:inline-table;vertical-align:middle;margin-right:10px;border-collapse:separate;">'
-        "<tr>"
-        '<td style="width:28px;height:28px;background-color:#1E1B4B;border:1px solid #6366F1;border-radius:7px;padding:4px;text-align:center;vertical-align:middle;">'
-        '<table role="presentation" width="18" cellspacing="0" cellpadding="0" style="margin:0 auto;">'
-        "<tr>"
-        '<td style="width:6px;height:6px;background-color:#818CF8;border-radius:2px;font-size:0;line-height:0;">&nbsp;</td>'
-        '<td style="width:6px;height:2px;border-bottom:2px solid #818CF8;font-size:0;line-height:0;">&nbsp;</td>'
-        '<td style="width:6px;height:6px;background-color:#38BDF8;border-radius:2px;font-size:0;line-height:0;">&nbsp;</td>'
-        "</tr>"
-        '<tr><td colspan="3" style="height:4px;font-size:0;line-height:0;">&nbsp;</td></tr>'
-        "<tr>"
-        '<td style="width:6px;height:6px;border-left:2px solid #818CF8;border-bottom:2px solid #818CF8;font-size:0;line-height:0;">&nbsp;</td>'
-        '<td style="width:6px;height:2px;border-bottom:2px solid #38BDF8;font-size:0;line-height:0;">&nbsp;</td>'
-        '<td style="width:6px;height:6px;background-color:#38BDF8;border-radius:2px;font-size:0;line-height:0;">&nbsp;</td>'
-        "</tr>"
-        "</table>"
-        "</td>"
-        "</tr>"
-        "</table>"
-    )
-
-
 def _render_email_shell(
     cfg: EmailRuntimeConfig,
     title: str,
@@ -109,7 +84,6 @@ def _render_email_shell(
     safe_title = html.escape(title, quote=True)
     safe_badge = html.escape(badge, quote=True)
     safe_greeting = html.escape(greeting, quote=True)
-    emblem_html = _render_brand_emblem_html()
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -131,7 +105,7 @@ def _render_email_shell(
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
                   <td style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#F8FAFC;vertical-align:middle;">
-                    {emblem_html}<span style="vertical-align:middle;">{app_name}</span>
+                    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background-color:#6366F1;margin-right:8px;vertical-align:middle;"></span><span style="vertical-align:middle;">{app_name}</span>
                   </td>
                   <td align="right" style="vertical-align:middle;">
                     <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:{pill_bg};border:1px solid {pill_border};color:{pill_text};font-size:10.5px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;">{safe_badge}</span>

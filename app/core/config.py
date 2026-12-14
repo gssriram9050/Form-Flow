@@ -38,8 +38,13 @@ class Settings:
         return (get_env_var("APP_BASE_URL", "http://127.0.0.1:8787") or "http://127.0.0.1:8787").strip().rstrip("/")
 
     @property
+    def APP_FRONTEND_URL(self) -> str:
+        val = (get_env_var("APP_FRONTEND_URL", "") or "").strip().rstrip("/")
+        return val or f"{self.APP_BASE_URL}/app"
+
+    @property
     def SUPPORT_EMAIL(self) -> str:
-        return (get_env_var("SUPPORT_EMAIL", "support@formflow.local") or "support@formflow.local").strip()
+        return (get_env_var("SUPPORT_EMAIL", "gssriram@gssriram.live") or "gssriram@gssriram.live").strip()
 
     @property
     def OWNER_DETAILS(self) -> str:
@@ -51,7 +56,7 @@ class Settings:
 
     @property
     def RESEND_FROM_EMAIL(self) -> str:
-        return (get_env_var("RESEND_FROM_EMAIL", "FormFlow <noreply@formflow.local>") or "").strip()
+        return (get_env_var("RESEND_FROM_EMAIL", "FormFlow <no-reply@gssriram.live>") or "").strip()
 
     @property
     def RESEND_API_URL(self) -> str:

@@ -1,8 +1,9 @@
-"""Transactional email delivery via Resend with theme-matched FormFlow templates."""
+"""Transactional email delivery via Resend with FormFlow Obsidian-Slate templates."""
 import html
 import json
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Coroutine, Optional, Tuple
 from urllib import error as urllib_error
 from urllib import request as urllib_request
@@ -20,6 +21,7 @@ class EmailRuntimeConfig:
     api_url: str
     app_name: str
     app_base_url: str
+    app_frontend_url: str
     support_email: str
     owner_details: str
 
@@ -31,9 +33,27 @@ class EmailRuntimeConfig:
             api_url=settings.RESEND_API_URL,
             app_name=settings.APP_DISPLAY_NAME,
             app_base_url=settings.APP_BASE_URL,
+            app_frontend_url=settings.APP_FRONTEND_URL,
             support_email=settings.SUPPORT_EMAIL,
             owner_details=settings.OWNER_DETAILS,
         )
+
+
+def _format_utc_timestamp(raw_iso: Optional[str] = None) -> str:
+    """Format an ISO timestamp (or current UTC time) as '14 Dec 2026, 12:52 UTC'."""
+    dt: Optional[datetime] = None
+    if raw_iso:
+        try:
+            dt = datetime.fromisoformat(str(raw_iso).replace("Z", "+00:00"))
+        except Exception:
+            dt = None
+    if dt is None:
+        dt = datetime.now(timezone.utc)
+    elif dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%d %b %Y, %H:%M UTC")
 
 
 def _render_email_shell(
@@ -46,9 +66,8 @@ def _render_email_shell(
     outro_html: str,
 ) -> str:
     app_name = html.escape(cfg.app_name, quote=True)
-    app_url = html.escape(cfg.app_base_url, quote=True)
+    frontend_url = html.escape(cfg.app_frontend_url, quote=True)
     support_email = html.escape(cfg.support_email, quote=True)
-    owner_details = html.escape(cfg.owner_details, quote=True)
     safe_title = html.escape(title, quote=True)
     safe_badge = html.escape(badge, quote=True)
     safe_greeting = html.escape(greeting, quote=True)
@@ -60,20 +79,20 @@ def _render_email_shell(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#0B0E14;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#F8FAFC;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#0B0E14;padding:32px 16px;">
+<body style="margin:0;padding:0;background-color:#080A0F;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#F8FAFC;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#080A0F;padding:32px 16px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#131824;border:1px solid #262E42;border-radius:14px;overflow:hidden;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;background-color:#0F131C;border:1px solid #232A3B;border-radius:14px;overflow:hidden;">
           <tr>
-            <td style="padding:22px 28px;background:linear-gradient(135deg,#131824 0%,#192033 100%);border-bottom:1px solid #262E42;">
+            <td style="padding:20px 28px;background-color:#151B28;border-bottom:1px solid #232A3B;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td style="font-size:18px;font-weight:700;letter-spacing:-0.02em;color:#F8FAFC;">
+                  <td style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#F8FAFC;">
                     <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background-color:#6366F1;margin-right:8px;vertical-align:middle;"></span>{app_name}
                   </td>
                   <td align="right">
-                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:rgba(99,102,241,0.16);border:1px solid rgba(99,102,241,0.35);color:#A5B4FC;font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;">{safe_badge}</span>
+                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:rgba(99,102,241,0.14);border:1px solid rgba(129,140,248,0.32);color:#A5B4FC;font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;">{safe_badge}</span>
                   </td>
                 </tr>
               </table>
@@ -81,18 +100,18 @@ def _render_email_shell(
           </tr>
           <tr>
             <td style="padding:28px;">
-              <h1 style="margin:0 0 12px 0;font-size:20px;line-height:1.35;font-weight:700;color:#F8FAFC;">{safe_title}</h1>
-              <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#CBD5E1;">{safe_greeting}</p>
+              <h1 style="margin:0 0 12px 0;font-size:20px;line-height:1.35;font-weight:700;color:#F8FAFC;letter-spacing:-0.015em;">{safe_title}</h1>
+              <p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#CBD5E1;">{safe_greeting}</p>
               <div style="font-size:14px;line-height:1.65;color:#CBD5E1;margin-bottom:20px;">{intro_html}</div>
               {highlight_html}
               <div style="font-size:13px;line-height:1.6;color:#94A3B8;margin-top:20px;">{outro_html}</div>
             </td>
           </tr>
           <tr>
-            <td style="padding:18px 28px;background-color:#0F1420;border-top:1px solid #262E42;font-size:12px;line-height:1.6;color:#94A3B8;">
-              <div style="color:#CBD5E1;font-weight:600;margin-bottom:4px;">{owner_details}</div>
-              <div>App: <a href="{app_url}" style="color:#818CF8;text-decoration:none;">{app_url}</a></div>
-              <div>Support: <a href="mailto:{support_email}" style="color:#818CF8;text-decoration:none;">{support_email}</a></div>
+            <td style="padding:16px 28px;background-color:#0B0E16;border-top:1px solid #232A3B;font-size:12px;line-height:1.65;color:#94A3B8;">
+              <a href="{frontend_url}" style="color:#818CF8;text-decoration:none;">{frontend_url}</a>
+              <span style="color:#475569;padding:0 6px;">&middot;</span>
+              <a href="mailto:{support_email}" style="color:#818CF8;text-decoration:none;">{support_email}</a>
             </td>
           </tr>
         </table>
@@ -226,58 +245,63 @@ def schedule_background_email(coro: Coroutine[Any, Any, None]) -> None:
 def build_signup_otp_email(cfg: EmailRuntimeConfig, recipient_name: Optional[str], otp_code: str) -> Tuple[str, str, str]:
     name = recipient_name.strip() if recipient_name and recipient_name.strip() else "there"
     safe_code = html.escape(otp_code, quote=True)
-    subject = f"{cfg.app_name}: Verify your email ({otp_code})"
+    safe_app = html.escape(cfg.app_name, quote=True)
+    subject = f"Verify your {cfg.app_name} email ({otp_code})"
     html_body = _render_email_shell(
         cfg=cfg,
-        title="Verify your email address",
-        badge="Verification Code",
+        title="Verify your email",
+        badge="Verification",
         greeting=f"Hi {name},",
-        intro_html=f"Enter the 6-digit verification code below to finish creating your {html.escape(cfg.app_name)} account:",
+        intro_html=f"Enter this 6-digit code in {safe_app} to verify your email address:",
         highlight_html=(
-            f'<div style="background-color:#0B0E14;border:1px solid #312E81;border-radius:10px;padding:18px;text-align:center;">'
+            f'<div style="background-color:#0B0E16;border:1px solid #312E81;border-radius:10px;padding:18px;text-align:center;">'
             f'<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:8px;color:#A5B4FC;">{safe_code}</div>'
-            f'<div style="margin-top:8px;font-size:12px;color:#94A3B8;">Expires in 10 minutes</div>'
+            f'<div style="margin-top:8px;font-size:12px;color:#94A3B8;">Valid for 10 minutes</div>'
             f"</div>"
         ),
-        outro_html="If you did not request this account, you can safely ignore this message.",
+        outro_html="If you didn't request this code, you can ignore this email.",
     )
     text_body = (
-        f"{cfg.app_name} - Verify your email address\n\n"
         f"Hi {name},\n\n"
-        f"Your 6-digit verification code is: {otp_code}\n"
-        f"This code expires in 10 minutes.\n\n"
-        f"If you did not request this account, you can safely ignore this message.\n\n"
-        f"--\n{cfg.owner_details}\n{cfg.app_base_url}\nSupport: {cfg.support_email}\n"
+        f"Your {cfg.app_name} verification code is {otp_code}.\n"
+        f"It expires in 10 minutes.\n\n"
+        f"If you didn't request this code, you can ignore this email.\n\n"
+        f"{cfg.app_frontend_url}\n"
+        f"{cfg.support_email}\n"
     )
     return subject, html_body, text_body
 
 
 def build_welcome_email(cfg: EmailRuntimeConfig, recipient_name: Optional[str], provider: str = "email") -> Tuple[str, str, str]:
     name = recipient_name.strip() if recipient_name and recipient_name.strip() else "there"
+    safe_app = html.escape(cfg.app_name, quote=True)
+    safe_frontend = html.escape(cfg.app_frontend_url, quote=True)
+    safe_support = html.escape(cfg.support_email, quote=True)
     subject = f"Welcome to {cfg.app_name}"
-    via_text = "via Google Sign-In" if provider == "google" else "with a verified email address"
+    method_note = "Google Sign-In" if provider == "google" else "your verified email"
     html_body = _render_email_shell(
         cfg=cfg,
         title=f"Welcome to {cfg.app_name}",
         badge="Account Ready",
         greeting=f"Hi {name},",
         intro_html=(
-            f"Your {html.escape(cfg.app_name)} workspace account has been created {html.escape(via_text)}. "
-            "You can now build dynamic forms, configure conditional rules, publish shareable links, and review analytics."
+            f"Your {safe_app} account is ready via {html.escape(method_note)}. "
+            "You can create forms, set up conditional logic, publish shareable links, and review responses."
         ),
         highlight_html=(
-            f'<div style="text-align:left;padding:6px 0;">'
-            f'<a href="{html.escape(cfg.app_base_url + "/app", quote=True)}" style="display:inline-block;padding:11px 20px;background-color:#6366F1;color:#FFFFFF;font-size:13px;font-weight:600;border-radius:8px;text-decoration:none;">Open Workspace</a>'
+            f'<div style="text-align:left;padding:4px 0;">'
+            f'<a href="{safe_frontend}" style="display:inline-block;padding:11px 20px;background-color:#4F46E5;color:#FFFFFF;font-size:13px;font-weight:600;border-radius:8px;text-decoration:none;">Open {safe_app}</a>'
             f"</div>"
         ),
-        outro_html=f"Need help getting started? Reach out to {html.escape(cfg.support_email)}.",
+        outro_html=f'Questions or issues? Write to <a href="mailto:{safe_support}" style="color:#818CF8;text-decoration:none;">{safe_support}</a>.',
     )
     text_body = (
-        f"Welcome to {cfg.app_name}\n\n"
         f"Hi {name},\n\n"
-        f"Your {cfg.app_name} account is ready ({via_text}).\n"
-        f"Open your workspace: {cfg.app_base_url}/app\n\n"
-        f"--\n{cfg.owner_details}\n{cfg.app_base_url}\nSupport: {cfg.support_email}\n"
+        f"Your {cfg.app_name} account is ready via {method_note}.\n"
+        f"Open your workspace: {cfg.app_frontend_url}\n\n"
+        f"Questions or issues? Contact {cfg.support_email}.\n\n"
+        f"{cfg.app_frontend_url}\n"
+        f"{cfg.support_email}\n"
     )
     return subject, html_body, text_body
 
@@ -285,33 +309,29 @@ def build_welcome_email(cfg: EmailRuntimeConfig, recipient_name: Optional[str], 
 def build_reset_otp_email(cfg: EmailRuntimeConfig, recipient_name: Optional[str], otp_code: str) -> Tuple[str, str, str]:
     name = recipient_name.strip() if recipient_name and recipient_name.strip() else "there"
     safe_code = html.escape(otp_code, quote=True)
-    subject = f"{cfg.app_name}: Password reset code ({otp_code})"
+    safe_app = html.escape(cfg.app_name, quote=True)
+    subject = f"Reset your {cfg.app_name} password ({otp_code})"
     html_body = _render_email_shell(
         cfg=cfg,
-        title="Reset your password",
-        badge="Security Code",
+        title="Password reset code",
+        badge="Security",
         greeting=f"Hi {name},",
-        intro_html=(
-            f"We received a request to reset the password for your {html.escape(cfg.app_name)} account. "
-            "Enter this 6-digit code to continue:"
-        ),
+        intro_html=f"Use this 6-digit code to reset your {safe_app} password:",
         highlight_html=(
-            f'<div style="background-color:#0B0E14;border:1px solid #312E81;border-radius:10px;padding:18px;text-align:center;">'
+            f'<div style="background-color:#0B0E16;border:1px solid #312E81;border-radius:10px;padding:18px;text-align:center;">'
             f'<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:8px;color:#A5B4FC;">{safe_code}</div>'
-            f'<div style="margin-top:8px;font-size:12px;color:#94A3B8;">Expires in 10 minutes &middot; Single use</div>'
+            f'<div style="margin-top:8px;font-size:12px;color:#94A3B8;">Valid for 10 minutes &middot; Single use</div>'
             f"</div>"
         ),
-        outro_html=(
-            "If you did not request a password reset, you can safely ignore this email — your password has not changed."
-        ),
+        outro_html="If you didn't request a password reset, you can ignore this email and your password will stay the same.",
     )
     text_body = (
-        f"{cfg.app_name} - Reset your password\n\n"
         f"Hi {name},\n\n"
-        f"Your 6-digit password reset code is: {otp_code}\n"
-        f"This code expires in 10 minutes and can only be used once.\n\n"
-        f"If you did not request a password reset, ignore this email.\n\n"
-        f"--\n{cfg.owner_details}\n{cfg.app_base_url}\nSupport: {cfg.support_email}\n"
+        f"Your {cfg.app_name} password reset code is {otp_code}.\n"
+        f"It expires in 10 minutes and works once.\n\n"
+        f"If you didn't request a password reset, ignore this email and your password will stay the same.\n\n"
+        f"{cfg.app_frontend_url}\n"
+        f"{cfg.support_email}\n"
     )
     return subject, html_body, text_body
 
@@ -322,31 +342,34 @@ def build_password_changed_email(
     changed_at_iso: str,
 ) -> Tuple[str, str, str]:
     name = recipient_name.strip() if recipient_name and recipient_name.strip() else "there"
-    subject = f"{cfg.app_name}: Your password was changed"
-    safe_time = html.escape(changed_at_iso, quote=True)
+    formatted_time = _format_utc_timestamp(changed_at_iso)
+    safe_time = html.escape(formatted_time, quote=True)
+    safe_app = html.escape(cfg.app_name, quote=True)
+    safe_support = html.escape(cfg.support_email, quote=True)
+    subject = f"Your {cfg.app_name} password was changed"
     html_body = _render_email_shell(
         cfg=cfg,
         title="Password changed",
         badge="Security Alert",
         greeting=f"Hi {name},",
         intro_html=(
-            f"The password for your {html.escape(cfg.app_name)} account was updated and all prior sessions were signed out."
+            f"Your {safe_app} password was changed on <strong style=\"color:#F8FAFC;\">{safe_time}</strong>, "
+            "and all active sessions have been signed out."
         ),
         highlight_html=(
-            f'<div style="background-color:#0B0E14;border:1px solid rgba(16,185,129,0.35);border-radius:10px;padding:14px 16px;font-size:13px;color:#A7F3D0;">'
-            f"Changed at (UTC): <strong style=\"color:#ECFDF5;\">{safe_time}</strong>"
+            f'<div style="background-color:#0B0E16;border:1px solid rgba(16,185,129,0.32);border-radius:10px;padding:14px 16px;font-size:13px;color:#A7F3D0;">'
+            f"Updated: <strong style=\"color:#ECFDF5;\">{safe_time}</strong>"
             f"</div>"
         ),
         outro_html=(
-            f"If you did not make this change, contact us immediately at "
-            f'<a href="mailto:{html.escape(cfg.support_email, quote=True)}" style="color:#818CF8;text-decoration:none;">{html.escape(cfg.support_email)}</a>.'
+            f'If you did not make this change, contact <a href="mailto:{safe_support}" style="color:#818CF8;text-decoration:none;">{safe_support}</a> immediately.'
         ),
     )
     text_body = (
-        f"{cfg.app_name} - Security Alert: Password Changed\n\n"
         f"Hi {name},\n\n"
-        f"Your account password was changed at {changed_at_iso} (UTC), and all previous sessions were signed out.\n\n"
-        f"If this was not you, contact {cfg.support_email} immediately.\n\n"
-        f"--\n{cfg.owner_details}\n{cfg.app_base_url}\nSupport: {cfg.support_email}\n"
+        f"Your {cfg.app_name} password was changed on {formatted_time}, and all active sessions have been signed out. "
+        f"If you did not make this change, contact {cfg.support_email} immediately.\n\n"
+        f"{cfg.app_frontend_url}\n"
+        f"{cfg.support_email}\n"
     )
     return subject, html_body, text_body

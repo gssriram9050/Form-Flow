@@ -4,7 +4,7 @@ File Upload & Secure Signed Download Endpoints (Cloudflare D1 + Workers KV).
 import re
 import uuid
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 
@@ -26,33 +26,6 @@ def sanitize_filename(name: str) -> str:
     base = name.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].strip()
     clean = re.sub(r"[^a-zA-Z0-9._-]+", "_", base)
     return clean or "uploaded_file"
-
-
-async def _kv_put_bytes(kv_binding: Any, key: str, data: bytes) -> None:
-    try:
-        import js
-        from workers.asgi import acquire_js_buffer
-
-        with acquire_js_buffer(data) as js_buf:
-            js_array = js.Uint8Array.new(js_buf)
-        await kv_binding.put(key, js_array)
-    except ImportError:
-        await kv_binding.put(key, data)
-
-
-async def _kv_get_bytes(kv_binding: Any, key: str) -> Optional[bytes]:
-    arr_buf = await kv_binding.get(key, "arrayBuffer")
-    if arr_buf is None:
-        return None
-    if type(arr_buf).__name__ in ("JsNull", "JsUndefined"):
-        return None
-    if isinstance(arr_buf, (bytes, bytearray)):
-        return bytes(arr_buf)
-    if hasattr(arr_buf, "to_bytes"):
-        return arr_buf.to_bytes()
-    import js
-
-    return bytes(js.Uint8Array.new(arr_buf).to_py())
 
 
 @router.post(
@@ -108,7 +81,7 @@ async def upload_file(
             detail=f"Invalid file type '.{extension}'. Allowed types: pdf, doc, docx, jpg, png",
         )
 
-    content = await file.read()
+    content = await file.read(MAX_FILE_SIZE + 1)
     file_size = len(content)
     if file_size == 0:
         raise HTTPException(

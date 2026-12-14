@@ -714,7 +714,7 @@ class AuthService:
                 """
                 UPDATE users
                 SET google_sub = COALESCE(google_sub, ?),
-                    full_name = COALESCE(?, full_name),
+                    full_name = COALESCE(full_name, ?),
                     avatar_url = COALESCE(avatar_url, ?),
                     email_verified = 1,
                     last_login = ?,
@@ -782,6 +782,28 @@ class AuthService:
         await db.execute(
             "UPDATE users SET avatar_url = ?, updated_at = ? WHERE id = ?",
             avatar_url,
+            now_iso,
+            str(user_id),
+        )
+        return await AuthService.get_user_by_id(db, user_id)
+
+    @staticmethod
+    async def update_user_profile(
+        db: D1Database,
+        user_id: Union[str, uuid.UUID],
+        full_name: str,
+    ) -> Optional[SimpleNamespace]:
+        clean_name = " ".join((full_name or "").strip().split())
+        if not clean_name or len(clean_name) > 80:
+            raise AppAPIError(
+                status_code=400,
+                code="invalid_full_name",
+                message="Display name must be between 1 and 80 characters.",
+            )
+        now_iso = utcnow_iso()
+        await db.execute(
+            "UPDATE users SET full_name = ?, updated_at = ? WHERE id = ?",
+            clean_name,
             now_iso,
             str(user_id),
         )

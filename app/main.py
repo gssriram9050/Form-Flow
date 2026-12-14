@@ -999,8 +999,8 @@ def _security_csp_for_path(path: str) -> str:
 class SecurityAndCORSMiddleware:
     """Enforces strict Origin CORS allowlist and attaches security response headers."""
 
-    def __init__(self, asgi_app):
-        self.app = asgi_app
+    def __init__(self, app):
+        self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":
@@ -1083,8 +1083,8 @@ class SecurityAndCORSMiddleware:
 class WorkerEnvMiddleware:
     """Pure ASGI middleware that binds request.scope['env'] per request without BaseHTTPMiddleware overhead."""
 
-    def __init__(self, asgi_app):
-        self.app = asgi_app
+    def __init__(self, app):
+        self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") in ("http", "websocket"):

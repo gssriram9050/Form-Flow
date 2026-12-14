@@ -63,6 +63,10 @@ class ResetPasswordRequest(BaseModel):
     new_password: str = Field(..., max_length=100)
 
 
+class ProfileUpdateRequest(BaseModel):
+    full_name: str = Field(..., min_length=1, max_length=80)
+
+
 async def _http_call(
     url: str,
     method: str = "GET",
@@ -572,6 +576,33 @@ async def get_avatar_image(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.patch(
+    "/profile",
+    summary="Update current user profile display name",
+)
+async def update_profile(
+    payload: ProfileUpdateRequest,
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser,
+) -> dict:
+    ok, retry_after = await check_rate_limit(
+        db, f"profile_update:{current_user.id}", 20, 15 * 60
+    )
+    if not ok:
+        raise AppAPIError(
+            status_code=429,
+            code="rate_limit_exceeded",
+            message="Too many profile updates. Please try again in a few minutes.",
+            retry_after=retry_after,
+        )
+
+    updated_user = await auth_service.update_user_profile(db, current_user.id, payload.full_name)
+    return {
+        "ok": True,
+        "user": UserResponse.model_validate(updated_user or current_user).model_dump(mode="json"),
+    }
 
 
 @router.get(

@@ -122,6 +122,17 @@ def _render_email_shell(
 </html>"""
 
 
+def _sanitize_header_address(value: str, label: str) -> str:
+    cleaned = (value or "").strip()
+    if "\r" in cleaned or "\n" in cleaned:
+        raise AppAPIError(
+            status_code=400,
+            code="invalid_email_header",
+            message=f"Invalid {label} header value.",
+        )
+    return cleaned
+
+
 def build_resend_payload(
     cfg: EmailRuntimeConfig,
     to_email: str,
@@ -130,12 +141,18 @@ def build_resend_payload(
     text_body: str,
 ) -> dict:
     """Build the Resend REST API payload with reply_to set to the configured support email."""
-    reply_to = (cfg.support_email or settings.SUPPORT_EMAIL or "gssriram@gssriram.live").strip()
+    safe_from = _sanitize_header_address(cfg.from_email, "sender")
+    safe_to = _sanitize_header_address(to_email, "recipient")
+    safe_reply_to = _sanitize_header_address(
+        cfg.support_email or settings.SUPPORT_EMAIL or "gssriram@gssriram.live",
+        "reply_to",
+    )
+    safe_subject = (subject or "").replace("\r", " ").replace("\n", " ").strip()
     return {
-        "from": cfg.from_email,
-        "to": [to_email],
-        "reply_to": reply_to,
-        "subject": subject,
+        "from": safe_from,
+        "to": [safe_to],
+        "reply_to": safe_reply_to,
+        "subject": safe_subject,
         "html": html_body,
         "text": text_body,
     }

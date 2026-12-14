@@ -261,7 +261,7 @@ async def download_file_by_token(
             detail="File payload missing from storage.",
         )
 
-    safe_disp_name = file_record.original_name.replace('"', "")
+    safe_disp_name = re.sub(r'[\r\n"\\]+', "_", file_record.original_name or "download")
     headers = {"Content-Disposition": f'attachment; filename="{safe_disp_name}"'}
     return Response(
         content=data,

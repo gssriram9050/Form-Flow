@@ -238,10 +238,11 @@ async def reset_password(
 )
 async def signin(
     credentials: UserLogin,
+    request: Request,
     response: Response,
     db: D1Database = DatabaseSession,
 ) -> Token:
-    access_token, user = await auth_service.signin(db, credentials)
+    access_token, user = await auth_service.signin(db, credentials, request=request)
     set_session_cookie(response, access_token)
     return Token(
         access_token=access_token,

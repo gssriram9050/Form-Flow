@@ -3766,17 +3766,18 @@
         }
 
         function parseSafeJsonPayload(status, rawText) {
+            const trimmed = typeof rawText === "string" ? rawText.trim() : "";
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                try {
+                    return JSON.parse(trimmed);
+                } catch (_) {}
+            }
             const mapped = classifyBackendFailure(status, rawText);
             if (mapped) {
                 return { detail: mapped, _mappedError: true };
             }
-            const trimmed = typeof rawText === "string" ? rawText.trim() : "";
             if (trimmed) {
-                try {
-                    return JSON.parse(trimmed);
-                } catch (_) {
-                    return { _parseFailed: true, detail: trimmed.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180) || `Request failed (${status}).` };
-                }
+                return { _parseFailed: true, detail: trimmed.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180) || `Request failed (${status}).` };
             }
             return { detail: status >= 400 ? `Request failed (${status}).` : "" };
         }
@@ -3785,7 +3786,7 @@
             const _nativeFetch = window.fetch.bind(window);
             window.fetch = async function(input, init) {
                 const urlStr = typeof input === "string" ? input : (input && input.url) || "";
-                const isApiCall = urlStr.startsWith(API_BASE);
+                const isApiCall = urlStr.startsWith("/api/");
                 let res;
                 try {
                     res = await _nativeFetch(input, init);

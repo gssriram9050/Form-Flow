@@ -75,11 +75,49 @@ class AuthService:
         return user_from_row(row) if row else None
 
     @staticmethod
-    async def signin(db: D1Database, credentials: UserLogin) -> Tuple[str, SimpleNamespace]:
+    async def signin(
+        db: D1Database,
+        credentials: UserLogin,
+        request: Optional[Request] = None,
+    ) -> Tuple[str, SimpleNamespace]:
         normalized_email = credentials.email.strip().lower()
+        if request is not None:
+            client_ip = get_client_ip(request)
+            ip_ok, ip_retry = await check_rate_limit(
+                db, f"signin_ip:{client_ip}", 20, OTP_WINDOW_SECONDS
+            )
+            if not ip_ok:
+                raise AppAPIError(
+                    status_code=429,
+                    code="rate_limit_exceeded",
+                    message="Too many sign-in attempts from your network. Please try again later.",
+                    retry_after=ip_retry,
+                )
+
+        fail_key = f"signin_fail:{normalized_email}"
+        fail_row = await db.fetch_one(
+            "SELECT count, window_start FROM rate_limits WHERE key = ? LIMIT 1",
+            fail_key,
+        )
+        if fail_row:
+            win_start = parse_dt(fail_row.get("window_start"))
+            if (
+                win_start is not None
+                and (datetime.now(timezone.utc) - win_start).total_seconds() < OTP_WINDOW_SECONDS
+                and int(fail_row.get("count") or 0) >= 10
+            ):
+                retry_s = max(1, int(OTP_WINDOW_SECONDS - (datetime.now(timezone.utc) - win_start).total_seconds()))
+                raise AppAPIError(
+                    status_code=429,
+                    code="too_many_login_attempts",
+                    message="Too many failed sign-in attempts. Please wait a few minutes or reset your password.",
+                    retry_after=retry_s,
+                )
+
         user = await AuthService.get_user_by_email(db, normalized_email)
 
         if not user:
+            await check_rate_limit(db, fail_key, 10, OTP_WINDOW_SECONDS)
             raise AppAPIError(
                 status_code=401,
                 code="invalid_credentials",
@@ -94,6 +132,7 @@ class AuthService:
             )
 
         if not await verify_password(credentials.password, user.hashed_password):
+            await check_rate_limit(db, fail_key, 10, OTP_WINDOW_SECONDS)
             raise AppAPIError(
                 status_code=401,
                 code="invalid_credentials",
@@ -108,11 +147,11 @@ class AuthService:
             )
 
         now_iso = utcnow_iso()
-        await db.execute(
-            "UPDATE users SET last_login = ?, updated_at = ? WHERE id = ?",
-            now_iso,
-            now_iso,
-            str(user.id),
+        await db.batch(
+            [
+                ("DELETE FROM rate_limits WHERE key = ?", (fail_key,)),
+                ("UPDATE users SET last_login = ?, updated_at = ? WHERE id = ?", (now_iso, now_iso, str(user.id))),
+            ]
         )
         updated_user = await AuthService.get_user_by_id(db, user.id)
         final_user = updated_user or user
@@ -586,6 +625,19 @@ class AuthService:
                 status_code=400,
                 code="reset_token_superseded",
                 message="Your password was already updated. Please sign in or request a new code.",
+            )
+
+        tries_ok, tries_retry = await check_rate_limit(db, f"reset_pwd_tries:{otp_id}", 5, 10 * 60)
+        if not tries_ok:
+            await db.execute(
+                "UPDATE otp_verifications SET payload_json = 'consumed' WHERE id = ? AND payload_json IS NULL",
+                otp_id,
+            )
+            raise AppAPIError(
+                status_code=429,
+                code="rate_limit_exceeded",
+                message="Too many password reset attempts. Please request a new reset code.",
+                retry_after=tries_retry,
             )
 
         if user.hashed_password and await verify_password(new_password, user.hashed_password):

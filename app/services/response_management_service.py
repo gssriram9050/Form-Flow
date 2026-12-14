@@ -360,16 +360,7 @@ async def bulk_delete_responses(
 
     for r in rows:
         owner_uuid = parse_uuid(r.get("owner_id"))
-        if (
-            current_user is not None
-            and owner_uuid is not None
-            and owner_uuid != current_user.id
-            and not getattr(current_user, "is_admin", False)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have permission to delete one or more selected responses.",
-            )
+        _assert_form_access(SimpleNamespace(owner_id=owner_uuid), current_user)
 
     if not rows:
         raise HTTPException(

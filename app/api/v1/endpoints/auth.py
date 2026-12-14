@@ -18,7 +18,7 @@ from app.api.deps import CurrentUser, DatabaseSession
 from app.core.config import settings
 from app.core.errors import AppAPIError
 from app.core.kv import kv_delete_key, kv_get_bytes, kv_put_bytes
-from app.core.rate_limit import check_rate_limit
+from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.core.security import (
     clear_oauth_cookie,
     clear_session_cookie,
@@ -213,6 +213,7 @@ async def verify_reset_otp(
 )
 async def reset_password(
     payload: ResetPasswordRequest,
+    request: Request,
     response: Response,
     db: D1Database = DatabaseSession,
 ) -> dict:
@@ -222,6 +223,7 @@ async def reset_password(
         reset_token=payload.reset_token,
         new_password=payload.new_password,
         email_cfg=email_cfg,
+        ip_address=get_client_ip(request),
     )
     set_session_cookie(response, access_token)
     return {
@@ -408,6 +410,7 @@ async def google_login_callback(
         full_name=full_name,
         avatar_url=avatar_url,
         email_cfg=email_cfg,
+        ip_address=get_client_ip(request),
     )
 
     resp = RedirectResponse(url="/app", status_code=status.HTTP_302_FOUND)

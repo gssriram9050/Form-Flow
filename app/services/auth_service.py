@@ -27,6 +27,7 @@ from app.services.email_service import (
     EmailRuntimeConfig,
     build_password_changed_email,
     build_reset_otp_email,
+    build_signin_alert_email,
     build_signup_otp_email,
     build_welcome_email,
     schedule_background_email,
@@ -79,10 +80,11 @@ class AuthService:
         db: D1Database,
         credentials: UserLogin,
         request: Optional[Request] = None,
+        email_cfg: Optional[EmailRuntimeConfig] = None,
     ) -> Tuple[str, SimpleNamespace]:
         normalized_email = credentials.email.strip().lower()
+        client_ip = get_client_ip(request) if request is not None else "Unavailable"
         if request is not None:
-            client_ip = get_client_ip(request)
             ip_ok, ip_retry = await check_rate_limit(
                 db, f"signin_ip:{client_ip}", 20, OTP_WINDOW_SECONDS
             )
@@ -155,6 +157,17 @@ class AuthService:
         )
         updated_user = await AuthService.get_user_by_id(db, user.id)
         final_user = updated_user or user
+        cfg = email_cfg or EmailRuntimeConfig.from_settings()
+        sa_sub, sa_html, sa_txt = build_signin_alert_email(
+            cfg,
+            final_user.full_name,
+            signin_method="Email & Password",
+            ip_address=client_ip,
+            signed_in_at_iso=now_iso,
+        )
+        schedule_background_email(
+            send_critical_email(cfg, final_user.email, sa_sub, sa_html, sa_txt)
+        )
         access_token = create_access_token(
             subject=str(final_user.id),
             session_version=final_user.session_version,
@@ -581,6 +594,7 @@ class AuthService:
         reset_token: str,
         new_password: str,
         email_cfg: EmailRuntimeConfig,
+        ip_address: Optional[str] = None,
     ) -> Tuple[str, SimpleNamespace]:
         pwd_err = validate_password_strength(new_password)
         if pwd_err:
@@ -677,7 +691,7 @@ class AuthService:
         )
 
         alert_sub, alert_html, alert_txt = build_password_changed_email(
-            email_cfg, final_user.full_name, now_iso
+            email_cfg, final_user.full_name, now_iso, ip_address=ip_address
         )
         schedule_background_email(
             send_critical_email(email_cfg, final_user.email, alert_sub, alert_html, alert_txt)
@@ -692,6 +706,7 @@ class AuthService:
         full_name: Optional[str],
         avatar_url: Optional[str],
         email_cfg: EmailRuntimeConfig,
+        ip_address: Optional[str] = None,
     ) -> Tuple[str, SimpleNamespace]:
         normalized_email = email.strip().lower()
         clean_sub = google_sub.strip()
@@ -730,6 +745,16 @@ class AuthService:
             )
             updated = await AuthService.get_user_by_id(db, user.id)
             final_user = updated or user
+            sa_sub, sa_html, sa_txt = build_signin_alert_email(
+                email_cfg,
+                final_user.full_name,
+                signin_method="Google Sign-In",
+                ip_address=ip_address,
+                signed_in_at_iso=now_iso,
+            )
+            schedule_background_email(
+                send_critical_email(email_cfg, final_user.email, sa_sub, sa_html, sa_txt)
+            )
             token = create_access_token(
                 subject=str(final_user.id),
                 session_version=final_user.session_version,
@@ -765,6 +790,16 @@ class AuthService:
         w_sub, w_html, w_txt = build_welcome_email(email_cfg, created.full_name, provider="google")
         schedule_background_email(
             send_critical_email(email_cfg, created.email, w_sub, w_html, w_txt)
+        )
+        sa_sub, sa_html, sa_txt = build_signin_alert_email(
+            email_cfg,
+            created.full_name,
+            signin_method="Google Sign-In",
+            ip_address=ip_address,
+            signed_in_at_iso=now_iso,
+        )
+        schedule_background_email(
+            send_critical_email(email_cfg, created.email, sa_sub, sa_html, sa_txt)
         )
         token = create_access_token(
             subject=str(created.id),

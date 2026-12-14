@@ -506,7 +506,7 @@
         }
 
         .profile-crop-preview-card {
-            background: #0B1120;
+            background: #090D16;
             border: 1px solid #1E293B;
             border-radius: 12px;
             padding: 16px 12px;
@@ -531,6 +531,77 @@
             width: 100%;
             height: 100%;
             display: block;
+        }
+
+        .onboarding-welcome-card {
+            background: #090D16;
+            border: 1px solid #1E293B;
+            border-radius: 14px;
+            padding: 28px 24px;
+            margin: 20px;
+        }
+
+        .onboarding-eyebrow {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: rgba(99, 102, 241, 0.14);
+            border: 1px solid rgba(99, 102, 241, 0.35);
+            color: #818CF8;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            margin-bottom: 12px;
+        }
+
+        .onboarding-steps-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 12px;
+            margin: 20px 0 22px;
+        }
+
+        .onboarding-step-box {
+            background: #0F172A;
+            border: 1px solid #1E293B;
+            border-radius: 10px;
+            padding: 14px;
+        }
+
+        .onboarding-step-num {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 24px;
+            height: 24px;
+            border-radius: 6px;
+            background: rgba(99, 102, 241, 0.16);
+            border: 1px solid rgba(129, 140, 248, 0.32);
+            color: #818CF8;
+            font-family: var(--font-mono);
+            font-size: 11px;
+            font-weight: 700;
+            margin-bottom: 8px;
+        }
+
+        .onboarding-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        @media (max-width: 768px) {
+            .onboarding-welcome-card {
+                margin: 14px;
+                padding: 20px 16px;
+            }
+            .onboarding-steps-grid {
+                grid-template-columns: 1fr;
+            }
         }
 
         @media (max-width: 520px) {
@@ -1962,7 +2033,7 @@
             left: 0;
             right: 0;
             height: 3px;
-            background: linear-gradient(90deg, #4F46E5, #38BDF8, #10B981);
+            background: linear-gradient(90deg, #4F46E5, #6366F1, #38BDF8);
         }
 
         .public-file-drop {
@@ -3743,7 +3814,7 @@
                     </div>
                     <div class="stat-value" id="kpi-completion-rate" style="color: #34D399;">0%</div>
                     <div style="width: 100%; height: 5px; background: #1E293B; border-radius: 999px; overflow: hidden; margin: 0.45rem 0 0.35rem;">
-                        <div id="kpi-completion-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #4F46E5, #10B981); transition: width 250ms ease;"></div>
+                        <div id="kpi-completion-bar" style="width: 0%; height: 100%; background: linear-gradient(90deg, #4F46E5, #38BDF8); transition: width 250ms ease;"></div>
                     </div>
                     <div class="stat-desc">Completed / Started &times; 100</div>
                 </div>
@@ -4059,7 +4130,24 @@
     <div class="modal-overlay" id="modal-profile-photo" style="z-index: 1240;">
         <div class="modal-dialog profile-id-card-dialog">
             <div class="profile-id-card-header">
-                <h3 id="profile-modal-heading" style="font-size: 1.05rem; font-weight: 700; color: #F8FAFC;">Profile</h3>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <span class="brand-mark" aria-hidden="true" style="width: 28px; height: 28px; border-radius: 7px;">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="url(#profile-brand-grad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <defs>
+                                <linearGradient id="profile-brand-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                                    <stop offset="0%" stop-color="#818CF8"/>
+                                    <stop offset="100%" stop-color="#38BDF8"/>
+                                </linearGradient>
+                            </defs>
+                            <rect x="3" y="3" width="6" height="6" rx="1.5"/>
+                            <rect x="15" y="4" width="6" height="5" rx="1.5"/>
+                            <rect x="15" y="15" width="6" height="6" rx="1.5"/>
+                            <path d="M9 6h6"/>
+                            <path d="M6 9v6a3 3 0 0 0 3 3h6"/>
+                        </svg>
+                    </span>
+                    <h3 id="profile-modal-heading" style="font-size: 1.05rem; font-weight: 700; color: #F8FAFC;">Profile</h3>
+                </div>
                 <button type="button" class="btn-icon" title="Close" aria-label="Close profile dialog" onclick="closeProfilePhotoModal()">
                     <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
@@ -5346,16 +5434,60 @@
         function renderRecentForms() {
             const container = document.getElementById("overview-recent-container");
             if (allForms.length === 0) {
+                const rawName = (currentUser && (currentUser.full_name || (currentUser.email && currentUser.email.split("@")[0]))) || "there";
                 container.innerHTML = `
-                    <div class="empty-box">
-                        <div class="empty-icon">${UI_ICONS.file}</div>
-                        <div class="empty-title">No Forms Created Yet</div>
-                        <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1.25rem;">
-                            Initialize your first data collection workflow schema.
+                    <div class="onboarding-welcome-card">
+                        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 14px;">
+                            <span class="brand-mark" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="url(#onboarding-brand-grad)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <defs>
+                                        <linearGradient id="onboarding-brand-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                                            <stop offset="0%" stop-color="#818CF8"/>
+                                            <stop offset="100%" stop-color="#38BDF8"/>
+                                        </linearGradient>
+                                    </defs>
+                                    <rect x="3" y="3" width="6" height="6" rx="1.5"/>
+                                    <rect x="15" y="4" width="6" height="5" rx="1.5"/>
+                                    <rect x="15" y="15" width="6" height="6" rx="1.5"/>
+                                    <path d="M9 6h6"/>
+                                    <path d="M6 9v6a3 3 0 0 0 3 3h6"/>
+                                </svg>
+                            </span>
+                            <span class="onboarding-eyebrow" style="margin-bottom: 0;">Getting Started</span>
+                        </div>
+                        <h3 style="font-size: 1.2rem; font-weight: 700; color: #F8FAFC; margin-bottom: 6px; letter-spacing: -0.015em;">
+                            Welcome to FormFlow, ${escapeHtml(rawName)}
+                        </h3>
+                        <p style="font-size: 0.9rem; color: #94A3B8; line-height: 1.55; max-width: 660px;">
+                            Build dynamic forms, add conditional logic rules, and collect structured responses through shareable public links.
                         </p>
-                        <button class="btn btn-secondary" onclick="navigateTo('create-form-view')">
-                            Create First Form
-                        </button>
+
+                        <div class="onboarding-steps-grid">
+                            <div class="onboarding-step-box">
+                                <div class="onboarding-step-num">1</div>
+                                <div style="font-size: 0.88rem; font-weight: 600; color: #F8FAFC; margin-bottom: 4px;">Create a Form</div>
+                                <p style="font-size: 0.8rem; color: #94A3B8; line-height: 1.45;">Start from a ready-to-edit starter template or build a blank form schema.</p>
+                            </div>
+                            <div class="onboarding-step-box">
+                                <div class="onboarding-step-num">2</div>
+                                <div style="font-size: 0.88rem; font-weight: 600; color: #F8FAFC; margin-bottom: 4px;">Configure Fields &amp; Rules</div>
+                                <p style="font-size: 0.8rem; color: #94A3B8; line-height: 1.45;">Add validations and show, hide, or require questions automatically.</p>
+                            </div>
+                            <div class="onboarding-step-box">
+                                <div class="onboarding-step-num">3</div>
+                                <div style="font-size: 0.88rem; font-weight: 600; color: #F8FAFC; margin-bottom: 4px;">Publish &amp; Track</div>
+                                <p style="font-size: 0.8rem; color: #94A3B8; line-height: 1.45;">Share your public form link and review live submissions and analytics.</p>
+                            </div>
+                        </div>
+
+                        <div class="onboarding-actions">
+                            <button type="button" class="btn btn-primary" id="btn-create-starter-form" onclick="createStarterOnboardingForm()">
+                                Create Starter Onboarding Form
+                            </button>
+                            <button type="button" class="btn btn-secondary" onclick="navigateTo('create-form-view')">
+                                Create Blank Form
+                            </button>
+                        </div>
                     </div>
                 `;
                 return;
@@ -5508,6 +5640,91 @@
                     </tr>
                 `;
             }).join("");
+        }
+
+        async function createStarterOnboardingForm() {
+            const btn = document.getElementById("btn-create-starter-form");
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = "Creating Starter Form...";
+            }
+            try {
+                const headers = authHeaders({ "Content-Type": "application/json" });
+                const formRes = await fetch(`${API_BASE}/forms`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers,
+                    body: JSON.stringify({
+                        title: "Team Onboarding & Feedback Form",
+                        description: "Starter onboarding form with smart fields, validations, and conditional logic."
+                    })
+                });
+                const createdForm = await formRes.json();
+                if (!formRes.ok) {
+                    throw new Error(extractApiError(createdForm, "Could not create starter form."));
+                }
+
+                const starterFields = [
+                    { label: "Full Name", field_type: "text", is_required: true, placeholder: "Enter your full name" },
+                    { label: "Work Email", field_type: "email", is_required: true, placeholder: "name@company.com" },
+                    {
+                        label: "Department",
+                        field_type: "dropdown",
+                        is_required: true,
+                        options: [
+                            { label: "Engineering", value: "Engineering" },
+                            { label: "Product & Design", value: "Product & Design" },
+                            { label: "Operations", value: "Operations" },
+                            { label: "Other", value: "Other" }
+                        ]
+                    },
+                    { label: "Setup Experience", field_type: "rating", is_required: false, validation_config: { min_rating: 1, max_rating: 5 } },
+                    { label: "Specify Your Role or Notes", field_type: "textarea", is_required: false, placeholder: "Tell us more about your team or requirements..." }
+                ];
+
+                const createdFields = [];
+                for (const fld of starterFields) {
+                    const fldRes = await fetch(`${API_BASE}/forms/${createdForm.id}/fields`, {
+                        method: "POST",
+                        credentials: "include",
+                        headers,
+                        body: JSON.stringify(fld)
+                    });
+                    const fldData = await fldRes.json();
+                    if (!fldRes.ok) {
+                        throw new Error(extractApiError(fldData, "Could not add starter question."));
+                    }
+                    createdFields.push(fldData);
+                }
+
+                const deptField = createdFields[2];
+                const notesField = createdFields[4];
+                if (deptField && notesField) {
+                    await fetch(`${API_BASE}/forms/${createdForm.id}/rules`, {
+                        method: "POST",
+                        credentials: "include",
+                        headers,
+                        body: JSON.stringify({
+                            trigger_field_id: deptField.id,
+                            operator: "equals",
+                            comparison_value: "Other",
+                            target_field_id: notesField.id,
+                            action: "require"
+                        })
+                    }).catch(() => {});
+                }
+
+                showToast("Starter onboarding form created!");
+                await loadForms();
+                await openBuilder(createdForm.id);
+            } catch (err) {
+                showToast(err.message || "Could not create starter form.", "error");
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = "Create Starter Onboarding Form";
+                }
+            }
         }
 
         async function submitCreateNewForm() {

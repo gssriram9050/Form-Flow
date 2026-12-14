@@ -122,6 +122,25 @@ def _render_email_shell(
 </html>"""
 
 
+def build_resend_payload(
+    cfg: EmailRuntimeConfig,
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+) -> dict:
+    """Build the Resend REST API payload with reply_to set to the configured support email."""
+    reply_to = (cfg.support_email or settings.SUPPORT_EMAIL or "gssriram@gssriram.live").strip()
+    return {
+        "from": cfg.from_email,
+        "to": [to_email],
+        "reply_to": reply_to,
+        "subject": subject,
+        "html": html_body,
+        "text": text_body,
+    }
+
+
 async def send_resend_email(
     cfg: EmailRuntimeConfig,
     to_email: str,
@@ -137,15 +156,7 @@ async def send_resend_email(
             message="Email delivery is not configured yet. Please contact support.",
         )
 
-    payload_str = json.dumps(
-        {
-            "from": cfg.from_email,
-            "to": [to_email],
-            "subject": subject,
-            "html": html_body,
-            "text": text_body,
-        }
-    )
+    payload_str = json.dumps(build_resend_payload(cfg, to_email, subject, html_body, text_body))
     headers = {
         "Authorization": f"Bearer {cfg.api_key}",
         "Content-Type": "application/json",

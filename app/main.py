@@ -7,13 +7,15 @@ mounts API routers, and defines the root welcoming endpoint.
 import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
+from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from app.core.config import settings
+from app.core.errors import AppAPIError, app_error_response
 from app.core.runtime_env import reset_request_env, set_request_env
 from app.api.v1.api import api_router
+from app.api.v1.endpoints import auth as auth_endpoints
 
 logger = logging.getLogger("formflow")
 
@@ -946,14 +948,136 @@ async def custom_swagger_ui_html() -> HTMLResponse:
     html_str = base_resp.body.decode("utf-8").replace("</head>", f"{svg_icon_tag}{SWAGGER_OBSIDIAN_THEME}</head>")
     return HTMLResponse(content=html_str, status_code=200)
 
-# Configure Cross-Origin Resource Sharing (CORS) for frontend integration
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Adjust in production to restrict allowed frontend origins
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+@app.exception_handler(AppAPIError)
+async def handle_app_api_error(request: Request, exc: AppAPIError) -> JSONResponse:
+    return app_error_response(exc)
+
+
+def _get_allowed_origins() -> set[str]:
+    base = settings.APP_BASE_URL
+    parsed = urlsplit(base)
+    allowed: set[str] = set()
+    if parsed.scheme and parsed.netloc:
+        allowed.add(f"{parsed.scheme}://{parsed.netloc}")
+    if parsed.hostname in ("127.0.0.1", "localhost"):
+        allowed.update(
+            {
+                "http://127.0.0.1:8787",
+                "http://localhost:8787",
+                "http://127.0.0.1:8000",
+                "http://localhost:8000",
+            }
+        )
+    return allowed
+
+
+def _security_csp_for_path(path: str) -> str:
+    if path in ("/docs", "/redoc"):
+        return (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com data:; "
+            "img-src 'self' data: blob:; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none'; "
+            "base-uri 'self'"
+        )
+    return (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' https://*.googleusercontent.com http://127.0.0.1:* data: blob:; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+
+
+class SecurityAndCORSMiddleware:
+    """Enforces strict Origin CORS allowlist and attaches security response headers."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path", "")
+        method = (scope.get("method") or "GET").upper()
+        req_headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in (scope.get("headers") or [])
+        }
+        origin = req_headers.get("origin")
+        allowed_origins = _get_allowed_origins()
+        origin_allowed = bool(origin and origin in allowed_origins)
+        csp = _security_csp_for_path(path)
+
+        if method == "OPTIONS" and origin:
+            if not origin_allowed:
+                resp = JSONResponse(
+                    status_code=403,
+                    content={
+                        "ok": False,
+                        "code": "cors_origin_denied",
+                        "message": "Origin is not permitted by CORS policy.",
+                        "retry_after": None,
+                    },
+                    headers={
+                        "Vary": "Origin",
+                        "X-Content-Type-Options": "nosniff",
+                        "X-Frame-Options": "DENY",
+                        "Referrer-Policy": "strict-origin-when-cross-origin",
+                        "Content-Security-Policy": csp,
+                    },
+                )
+                await resp(scope, receive, send)
+                return
+
+            preflight_headers = {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Credentials": "true",
+                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                "Access-Control-Max-Age": "600",
+                "Vary": "Origin",
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+                "Content-Security-Policy": csp,
+            }
+            resp = Response(status_code=204, headers=preflight_headers)
+            await resp(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message):
+            if message.get("type") == "http.response.start":
+                headers_list = list(message.get("headers") or [])
+                existing_keys = {k.lower() for k, _ in headers_list}
+
+                def _add_header(name: bytes, value: str) -> None:
+                    if name.lower() not in existing_keys:
+                        headers_list.append((name, value.encode("latin-1")))
+                        existing_keys.add(name.lower())
+
+                _add_header(b"vary", "Origin")
+                if origin_allowed and origin:
+                    _add_header(b"access-control-allow-origin", origin)
+                    _add_header(b"access-control-allow-credentials", "true")
+                _add_header(b"x-content-type-options", "nosniff")
+                _add_header(b"x-frame-options", "DENY")
+                _add_header(b"referrer-policy", "strict-origin-when-cross-origin")
+                _add_header(b"permissions-policy", "camera=(), microphone=(), geolocation=()")
+                _add_header(b"content-security-policy", csp)
+                message["headers"] = headers_list
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
 
 
 class WorkerEnvMiddleware:
@@ -973,6 +1097,7 @@ class WorkerEnvMiddleware:
             await self.app(scope, receive, send)
 
 
+app.add_middleware(SecurityAndCORSMiddleware)
 app.add_middleware(WorkerEnvMiddleware)
 
 
@@ -1048,8 +1173,9 @@ async def serve_public_form_page(slug: str, request: Request):
     return await _fetch_static_asset(request, "/")
 
 
-# Mount API v1 router under the configured prefix (e.g. /api/v1) and root fallback
+# Mount API v1 router under /api/v1, /api/auth for clean auth paths, and root fallback
 app.include_router(api_router, prefix=settings.API_V1_STR)
+app.include_router(auth_endpoints.router, prefix="/api", include_in_schema=False)
 app.include_router(api_router, prefix="", include_in_schema=False)
 
 

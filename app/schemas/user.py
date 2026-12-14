@@ -42,6 +42,9 @@ class UserUpdate(BaseModel):
 class UserResponse(UserBase):
     """Schema for serialized user data returned to clients."""
     id: uuid.UUID
+    avatar_url: Optional[str] = None
+    auth_provider: str = "email"
+    email_verified: bool = True
     is_active: bool
     is_admin: bool
     last_login: Optional[datetime] = None

@@ -263,7 +263,16 @@
             font-weight: 700;
             font-size: 0.82rem;
             flex-shrink: 0;
+            overflow: hidden;
             box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.08), 0 4px 12px rgba(79, 70, 229, 0.35);
+        }
+
+        .avatar-circle img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+            border-radius: 50%;
         }
 
         .user-details {
@@ -1716,6 +1725,83 @@
             box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
         }
 
+        .auth-divider {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            margin: 1.1rem 0;
+            color: var(--text-muted);
+            font-size: 0.76rem;
+            text-transform: uppercase;
+            letter-spacing: 0.08em;
+        }
+
+        .auth-divider::before,
+        .auth-divider::after {
+            content: "";
+            flex: 1;
+            height: 1px;
+            background: var(--border-color);
+        }
+
+        .auth-google-btn {
+            width: 100%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 0.65rem;
+            height: 40px;
+            border-radius: 8px;
+            background: var(--bg-surface-elevated);
+            border: 1px solid var(--border-strong);
+            color: var(--text-primary);
+            font-size: 0.86rem;
+            font-weight: 600;
+            text-decoration: none;
+            cursor: pointer;
+            transition: all var(--transition-fast);
+        }
+
+        .auth-google-btn:hover {
+            border-color: rgba(129, 140, 248, 0.45);
+            background: var(--bg-card-hover);
+        }
+
+        .auth-link-btn {
+            background: none;
+            border: none;
+            color: var(--accent);
+            font-size: 0.8rem;
+            font-weight: 600;
+            cursor: pointer;
+            padding: 0;
+            text-decoration: none;
+        }
+
+        .auth-link-btn:hover {
+            color: var(--text-primary);
+            text-decoration: underline;
+        }
+
+        .auth-otp-banner {
+            background: rgba(99, 102, 241, 0.08);
+            border: 1px solid rgba(129, 140, 248, 0.25);
+            border-radius: 10px;
+            padding: 0.85rem 1rem;
+            margin-bottom: 1.1rem;
+            font-size: 0.83rem;
+            line-height: 1.5;
+            color: var(--text-secondary);
+        }
+
+        .auth-otp-input {
+            text-align: center;
+            font-family: var(--font-mono);
+            font-size: 1.35rem;
+            font-weight: 700;
+            letter-spacing: 0.42em;
+        }
+
         /* Modals */
         .modal-overlay {
             position: fixed;
@@ -2573,9 +2659,17 @@
                 <p style="color: var(--text-secondary); font-size: 0.85rem;">Dynamic Workflow Automation &amp; Digital Data Collection System</p>
             </div>
 
-            <div class="auth-tabs">
+            <div class="auth-tabs" id="auth-tabs-bar">
                 <div class="auth-tab" id="tab-auth-signin" onclick="switchAuthTab('signin')">Sign In</div>
                 <div class="auth-tab active" id="tab-auth-signup" onclick="switchAuthTab('signup')">Create Account</div>
+            </div>
+
+            <div id="auth-step-header" style="display: none; margin-bottom: 1rem;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.55rem;">
+                    <h2 id="auth-step-title" style="font-size: 1.05rem; font-weight: 700; color: var(--text-primary);">Verify your email</h2>
+                    <button type="button" class="auth-link-btn" onclick="switchAuthTab(authFlowMode === 'signup-otp' ? 'signup' : 'signin')">Back</button>
+                </div>
+                <div class="auth-otp-banner" id="auth-step-subtitle"></div>
             </div>
 
             <form id="auth-form" onsubmit="event.preventDefault(); handleAuthSubmit();" novalidate>
@@ -2585,15 +2679,18 @@
                     <div class="field-inline-error" id="auth-err-fullname"></div>
                 </div>
 
-                <div class="form-group">
+                <div id="auth-email-group" class="form-group">
                     <label for="auth-email">Email Address <span style="color: var(--danger);">*</span></label>
                     <input type="email" id="auth-email" name="email" autocomplete="email" class="form-control" placeholder="alex@example.com" oninput="clearFieldInlineError(this, 'auth-err-email')">
                     <div class="field-inline-error" id="auth-err-email"></div>
                 </div>
 
-                <div class="form-group">
-                    <label for="auth-password">Password <span style="color: var(--danger);">*</span></label>
-                    <input type="password" id="auth-password" name="password" autocomplete="new-password" class="form-control" placeholder="At least 6 characters" oninput="clearFieldInlineError(this, 'auth-err-password')">
+                <div id="auth-password-group" class="form-group">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;">
+                        <label id="auth-password-label" for="auth-password">Password <span style="color: var(--danger);">*</span></label>
+                        <button type="button" class="auth-link-btn" id="btn-forgot-password" onclick="openForgotPasswordFlow()" style="display: none;">Forgot password?</button>
+                    </div>
+                    <input type="password" id="auth-password" name="password" autocomplete="new-password" class="form-control" placeholder="8+ chars, upper, lower &amp; number" oninput="clearFieldInlineError(this, 'auth-err-password')">
                     <div class="field-inline-error" id="auth-err-password"></div>
                 </div>
 
@@ -2603,12 +2700,37 @@
                     <div class="field-inline-error" id="auth-err-confirm-password"></div>
                 </div>
 
+                <div id="auth-otp-group" class="form-group" style="display: none;">
+                    <label for="auth-otp-code">6-Digit Verification Code <span style="color: var(--danger);">*</span></label>
+                    <input type="text" id="auth-otp-code" name="otp_code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" class="form-control auth-otp-input" placeholder="000000" oninput="this.value = this.value.replace(/[^0-9]/g, '').slice(0, 6); clearFieldInlineError(this, 'auth-err-otp')">
+                    <div class="field-inline-error" id="auth-err-otp"></div>
+                </div>
+
                 <div class="auth-form-error" id="auth-form-error"></div>
 
-                <button type="button" class="btn btn-primary" id="btn-submit-auth" style="width: 100%; margin-top: 0.5rem;" onclick="handleAuthSubmit()">
+                <button type="submit" class="btn btn-primary" id="btn-submit-auth" style="width: 100%; margin-top: 0.5rem;">
                     Create Account
                 </button>
+
+                <div id="auth-otp-resend-row" style="display: none; margin-top: 0.75rem;">
+                    <button type="button" class="btn btn-secondary" id="btn-resend-otp" style="width: 100%;" onclick="resendOtpCode()">
+                        Resend code (60s)
+                    </button>
+                </div>
             </form>
+
+            <div id="auth-oauth-section">
+                <div class="auth-divider"><span>or</span></div>
+                <a href="/api/auth/google" class="auth-google-btn" id="btn-google-signin">
+                    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                        <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/>
+                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/>
+                        <path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/>
+                        <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/>
+                    </svg>
+                    Continue with Google
+                </a>
+            </div>
         </div>
     </div>
 
@@ -3770,15 +3892,47 @@
         // ---------------------------------------------------------------------
         // Authentication & Session
         // ---------------------------------------------------------------------
+        let authFlowMode = "signup";
+        let pendingOtpEmail = "";
+        let pendingResetToken = "";
+        let otpCooldownRemaining = 0;
+        let otpCooldownTimer = null;
+
+        function extractApiError(data, fallback) {
+            if (!data) return fallback;
+            return data.message || data.detail || fallback;
+        }
+
+        function setAvatarContent(circleEl, name, avatarUrl) {
+            if (!circleEl) return;
+            circleEl.textContent = "";
+            const initial = (name || "U").charAt(0).toUpperCase();
+            if (avatarUrl && (avatarUrl.startsWith("https://") || avatarUrl.startsWith("http://127.0.0.1"))) {
+                const img = document.createElement("img");
+                img.src = avatarUrl;
+                img.alt = name || "User avatar";
+                img.referrerPolicy = "no-referrer";
+                img.onerror = () => {
+                    circleEl.textContent = initial;
+                };
+                circleEl.appendChild(img);
+            } else {
+                circleEl.textContent = initial;
+            }
+        }
+
         async function checkAuthAndInitialize() {
-            if (!currentAuthToken) {
-                showAuthView("signin");
-                return;
+            const urlParams = new URLSearchParams(window.location.search);
+            const oauthError = urlParams.get("auth_error");
+            if (oauthError) {
+                const cleanUrl = window.location.pathname + (urlParams.get("public") ? `?public=${encodeURIComponent(urlParams.get("public"))}` : "");
+                window.history.replaceState({}, "", cleanUrl);
             }
 
             try {
-                const res = await fetch(`${API_BASE}/auth/me`, {
-                    headers: { "Authorization": `Bearer ${currentAuthToken}` }
+                const res = await fetch("/api/auth/me", {
+                    credentials: "include",
+                    headers: authHeaders()
                 });
 
                 if (res.ok) {
@@ -3787,7 +3941,18 @@
                     showWorkspace();
                     await loadForms();
                 } else {
-                    handleSignOut();
+                    currentAuthToken = null;
+                    currentUser = null;
+                    localStorage.removeItem("auth_token");
+                    showAuthView("signin");
+                    if (oauthError) {
+                        const banner = document.getElementById("auth-form-error");
+                        if (banner) {
+                            banner.textContent = oauthError;
+                            banner.style.display = "block";
+                        }
+                        showToast(oauthError, "error");
+                    }
                 }
             } catch (err) {
                 console.error("Auth check failed:", err);
@@ -3798,11 +3963,13 @@
         function renderUserProfileUI() {
             if (!currentUser) return;
             const name = currentUser.full_name || currentUser.email.split("@")[0];
-            const initial = name.charAt(0).toUpperCase();
 
             document.getElementById("top-user-name").textContent = name;
             document.getElementById("top-user-email").textContent = currentUser.email;
-            document.getElementById("top-avatar").textContent = initial;
+            setAvatarContent(document.getElementById("top-avatar"), name, currentUser.avatar_url);
+            setAvatarContent(document.getElementById("drawer-avatar"), name, currentUser.avatar_url);
+            document.getElementById("drawer-user-name").textContent = name;
+            document.getElementById("drawer-user-email").textContent = currentUser.email;
             document.getElementById("overview-greeting").textContent = `Signed in as ${name}. Manage your forms, versions, and collected responses.`;
         }
 
@@ -3847,7 +4014,8 @@
                 ["auth-fullname", "auth-err-fullname"],
                 ["auth-email", "auth-err-email"],
                 ["auth-password", "auth-err-password"],
-                ["auth-confirm-password", "auth-err-confirm-password"]
+                ["auth-confirm-password", "auth-err-confirm-password"],
+                ["auth-otp-code", "auth-err-otp"]
             ].forEach(([inpId, errId]) => {
                 clearFieldInlineError(document.getElementById(inpId), errId);
             });
@@ -3858,31 +4026,217 @@
             }
         }
 
-        function switchAuthTab(mode) {
-            authMode = mode;
+        function stopOtpCooldown() {
+            if (otpCooldownTimer) {
+                clearInterval(otpCooldownTimer);
+                otpCooldownTimer = null;
+            }
+            otpCooldownRemaining = 0;
+        }
+
+        function updateResendButtonUi() {
+            const btn = document.getElementById("btn-resend-otp");
+            if (!btn) return;
+            if (otpCooldownRemaining > 0) {
+                btn.disabled = true;
+                btn.textContent = `Resend code (${otpCooldownRemaining}s)`;
+            } else {
+                btn.disabled = false;
+                btn.textContent = "Resend verification code";
+            }
+        }
+
+        function startOtpCooldown(seconds = 60) {
+            stopOtpCooldown();
+            otpCooldownRemaining = Math.max(0, Number(seconds) || 60);
+            updateResendButtonUi();
+            if (otpCooldownRemaining > 0) {
+                otpCooldownTimer = setInterval(() => {
+                    otpCooldownRemaining = Math.max(0, otpCooldownRemaining - 1);
+                    updateResendButtonUi();
+                    if (otpCooldownRemaining <= 0) {
+                        stopOtpCooldown();
+                    }
+                }, 1000);
+            }
+        }
+
+        function setAuthFlowMode(flowMode, subtitleText = "") {
+            authFlowMode = flowMode;
             clearAuthErrors();
+
+            const tabsBar = document.getElementById("auth-tabs-bar");
+            const stepHeader = document.getElementById("auth-step-header");
+            const stepTitle = document.getElementById("auth-step-title");
+            const stepSubtitle = document.getElementById("auth-step-subtitle");
             const tabSignin = document.getElementById("tab-auth-signin");
             const tabSignup = document.getElementById("tab-auth-signup");
             const nameGroup = document.getElementById("auth-name-group");
-            const confirmGroup = document.getElementById("auth-confirm-group");
-            const submitBtn = document.getElementById("btn-submit-auth");
-
+            const emailGroup = document.getElementById("auth-email-group");
+            const passGroup = document.getElementById("auth-password-group");
+            const passLabel = document.getElementById("auth-password-label");
             const passInput = document.getElementById("auth-password");
-            if (mode === "signup") {
+            const confirmGroup = document.getElementById("auth-confirm-group");
+            const otpGroup = document.getElementById("auth-otp-group");
+            const otpInput = document.getElementById("auth-otp-code");
+            const forgotBtn = document.getElementById("btn-forgot-password");
+            const submitBtn = document.getElementById("btn-submit-auth");
+            const resendRow = document.getElementById("auth-otp-resend-row");
+            const oauthSec = document.getElementById("auth-oauth-section");
+
+            const isMainTab = flowMode === "signin" || flowMode === "signup";
+            if (tabsBar) tabsBar.style.display = isMainTab ? "flex" : "none";
+            if (stepHeader) stepHeader.style.display = isMainTab ? "none" : "block";
+            if (oauthSec) oauthSec.style.display = isMainTab ? "block" : "none";
+
+            nameGroup.style.display = flowMode === "signup" ? "block" : "none";
+            emailGroup.style.display = (flowMode === "signin" || flowMode === "signup" || flowMode === "forgot-email") ? "block" : "none";
+            passGroup.style.display = (flowMode === "signin" || flowMode === "signup" || flowMode === "forgot-newpass") ? "block" : "none";
+            confirmGroup.style.display = (flowMode === "signup" || flowMode === "forgot-newpass") ? "block" : "none";
+            otpGroup.style.display = (flowMode === "signup-otp" || flowMode === "forgot-otp") ? "block" : "none";
+            if (resendRow) resendRow.style.display = (flowMode === "signup-otp" || flowMode === "forgot-otp") ? "block" : "none";
+            if (forgotBtn) forgotBtn.style.display = flowMode === "signin" ? "inline-block" : "none";
+
+            if (flowMode === "signup") {
+                authMode = "signup";
+                stopOtpCooldown();
                 tabSignup.classList.add("active");
                 tabSignin.classList.remove("active");
-                nameGroup.style.display = "block";
-                confirmGroup.style.display = "block";
-                if (passInput) passInput.setAttribute("autocomplete", "new-password");
+                if (passLabel) passLabel.innerHTML = 'Password <span style="color: var(--danger);">*</span>';
+                if (passInput) {
+                    passInput.setAttribute("autocomplete", "new-password");
+                    passInput.placeholder = "8+ chars, upper, lower & number";
+                }
                 submitBtn.textContent = "Create Account";
-            } else {
+            } else if (flowMode === "signin") {
+                authMode = "signin";
+                stopOtpCooldown();
                 tabSignin.classList.add("active");
                 tabSignup.classList.remove("active");
-                nameGroup.style.display = "none";
-                confirmGroup.style.display = "none";
-                if (passInput) passInput.setAttribute("autocomplete", "current-password");
+                if (passLabel) passLabel.innerHTML = 'Password <span style="color: var(--danger);">*</span>';
+                if (passInput) {
+                    passInput.setAttribute("autocomplete", "current-password");
+                    passInput.placeholder = "Enter your password";
+                }
                 submitBtn.textContent = "Sign In";
+            } else if (flowMode === "signup-otp") {
+                if (stepTitle) stepTitle.textContent = "Verify your email";
+                if (stepSubtitle) stepSubtitle.textContent = subtitleText || `Enter the 6-digit verification code sent to ${pendingOtpEmail}. Code expires in 10 minutes.`;
+                if (otpInput) otpInput.value = "";
+                submitBtn.textContent = "Verify & Create Account";
+                setTimeout(() => otpInput?.focus(), 40);
+            } else if (flowMode === "forgot-email") {
+                stopOtpCooldown();
+                if (stepTitle) stepTitle.textContent = "Reset your password";
+                if (stepSubtitle) stepSubtitle.textContent = "Enter your account email address and we'll send a 6-digit verification code.";
+                submitBtn.textContent = "Send Reset Code";
+            } else if (flowMode === "forgot-otp") {
+                if (stepTitle) stepTitle.textContent = "Enter reset code";
+                if (stepSubtitle) stepSubtitle.textContent = subtitleText || `If an account exists for ${pendingOtpEmail}, enter the 6-digit code sent to your inbox.`;
+                if (otpInput) otpInput.value = "";
+                submitBtn.textContent = "Verify Code";
+                setTimeout(() => otpInput?.focus(), 40);
+            } else if (flowMode === "forgot-newpass") {
+                stopOtpCooldown();
+                if (stepTitle) stepTitle.textContent = "Choose a new password";
+                if (stepSubtitle) stepSubtitle.textContent = "Enter your new password below. All older sessions will be signed out.";
+                if (passLabel) passLabel.innerHTML = 'New Password <span style="color: var(--danger);">*</span>';
+                if (passInput) {
+                    passInput.value = "";
+                    passInput.setAttribute("autocomplete", "new-password");
+                    passInput.placeholder = "8+ chars, upper, lower & number";
+                }
+                const confInp = document.getElementById("auth-confirm-password");
+                if (confInp) confInp.value = "";
+                submitBtn.textContent = "Update Password";
+                setTimeout(() => passInput?.focus(), 40);
             }
+        }
+
+        function switchAuthTab(mode) {
+            setAuthFlowMode(mode === "signup" ? "signup" : "signin");
+        }
+
+        function openForgotPasswordFlow() {
+            setAuthFlowMode("forgot-email");
+            const emailInp = document.getElementById("auth-email");
+            setTimeout(() => emailInp?.focus(), 40);
+        }
+
+        function validateStrongPasswordClient(password) {
+            if (!password || password.length < 8) return "Password must be at least 8 characters.";
+            if (!/[A-Z]/.test(password)) return "Include at least one uppercase letter.";
+            if (!/[a-z]/.test(password)) return "Include at least one lowercase letter.";
+            if (!/[0-9]/.test(password)) return "Include at least one number.";
+            return null;
+        }
+
+        async function resendOtpCode() {
+            clearAuthErrors();
+            const btn = document.getElementById("btn-resend-otp");
+            if (btn) btn.disabled = true;
+
+            try {
+                if (authFlowMode === "signup-otp") {
+                    const passInp = document.getElementById("auth-password");
+                    const nameInp = document.getElementById("auth-fullname");
+                    const res = await fetch("/api/auth/signup/request-otp", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            email: pendingOtpEmail,
+                            password: passInp?.value || "",
+                            full_name: (nameInp?.value || "").trim() || null
+                        })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        if (data.retry_after) startOtpCooldown(data.retry_after);
+                        throw new Error(extractApiError(data, "Could not resend verification code."));
+                    }
+                    startOtpCooldown(data.cooldown_seconds || 60);
+                    showToast("A new 6-digit verification code was sent.");
+                } else if (authFlowMode === "forgot-otp") {
+                    const res = await fetch("/api/auth/forgot-password", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ email: pendingOtpEmail })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        if (data.retry_after) startOtpCooldown(data.retry_after);
+                        throw new Error(extractApiError(data, "Could not resend reset code."));
+                    }
+                    startOtpCooldown(data.cooldown_seconds || 60);
+                    showToast("Reset code request processed.");
+                }
+            } catch (err) {
+                const banner = document.getElementById("auth-form-error");
+                if (banner) {
+                    banner.textContent = err.message;
+                    banner.style.display = "block";
+                }
+                showToast(err.message, "error");
+                updateResendButtonUi();
+            }
+        }
+
+        async function completeAuthenticatedLogin(data, messageText) {
+            stopOtpCooldown();
+            currentAuthToken = data.access_token || null;
+            currentUser = data.user;
+            if (currentAuthToken) {
+                localStorage.setItem("auth_token", currentAuthToken);
+            } else {
+                localStorage.removeItem("auth_token");
+            }
+            renderUserProfileUI();
+            showWorkspace();
+            navigateTo("overview-view");
+            await loadForms();
+            showToast(messageText || `Signed in as ${currentUser.full_name || currentUser.email}`);
         }
 
         async function handleAuthSubmit() {
@@ -3892,33 +4246,47 @@
             const passInp = document.getElementById("auth-password");
             const nameInp = document.getElementById("auth-fullname");
             const confirmInp = document.getElementById("auth-confirm-password");
+            const otpInp = document.getElementById("auth-otp-code");
+            const submitBtn = document.getElementById("btn-submit-auth");
 
             const email = (emailInp?.value || "").trim();
             const password = passInp?.value || "";
             const fullName = (nameInp?.value || "").trim();
             const confirmPass = confirmInp?.value || "";
+            const otpCode = (otpInp?.value || "").trim();
 
             let firstInvalid = null;
 
-            if (!email) {
-                setFieldInlineError(emailInp, "auth-err-email", "Email address is required.");
-                firstInvalid = firstInvalid || emailInp;
-            } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-                setFieldInlineError(emailInp, "auth-err-email", "Please enter a valid email address.");
-                firstInvalid = firstInvalid || emailInp;
+            if (authFlowMode === "signin" || authFlowMode === "signup" || authFlowMode === "forgot-email") {
+                if (!email) {
+                    setFieldInlineError(emailInp, "auth-err-email", "Email address is required.");
+                    firstInvalid = firstInvalid || emailInp;
+                } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+                    setFieldInlineError(emailInp, "auth-err-email", "Please enter a valid email address.");
+                    firstInvalid = firstInvalid || emailInp;
+                }
             }
 
-            if (!password) {
-                setFieldInlineError(passInp, "auth-err-password", "Password is required.");
-                firstInvalid = firstInvalid || passInp;
-            } else if (authMode === "signup" && password.length < 6) {
-                setFieldInlineError(passInp, "auth-err-password", "Password must be at least 6 characters.");
-                firstInvalid = firstInvalid || passInp;
-            }
-
-            if (authMode === "signup" && password && password !== confirmPass) {
-                setFieldInlineError(confirmInp, "auth-err-confirm-password", "Passwords do not match.");
-                firstInvalid = firstInvalid || confirmInp;
+            if (authFlowMode === "signin") {
+                if (!password) {
+                    setFieldInlineError(passInp, "auth-err-password", "Password is required.");
+                    firstInvalid = firstInvalid || passInp;
+                }
+            } else if (authFlowMode === "signup" || authFlowMode === "forgot-newpass") {
+                const pwdErr = validateStrongPasswordClient(password);
+                if (pwdErr) {
+                    setFieldInlineError(passInp, "auth-err-password", pwdErr);
+                    firstInvalid = firstInvalid || passInp;
+                }
+                if (password && password !== confirmPass) {
+                    setFieldInlineError(confirmInp, "auth-err-confirm-password", "Passwords do not match.");
+                    firstInvalid = firstInvalid || confirmInp;
+                }
+            } else if (authFlowMode === "signup-otp" || authFlowMode === "forgot-otp") {
+                if (!/^\d{6}$/.test(otpCode)) {
+                    setFieldInlineError(otpInp, "auth-err-otp", "Enter the 6-digit numeric code.");
+                    firstInvalid = firstInvalid || otpInp;
+                }
             }
 
             if (firstInvalid) {
@@ -3927,55 +4295,109 @@
                 return;
             }
 
-            if (authMode === "signup") {
-                try {
-                    const res = await fetch(`${API_BASE}/auth/signup`, {
+            const prevBtnText = submitBtn ? submitBtn.textContent : "";
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.textContent = "Please wait...";
+            }
+
+            try {
+                if (authFlowMode === "signup") {
+                    const res = await fetch("/api/auth/signup/request-otp", {
                         method: "POST",
+                        credentials: "include",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ email, password, full_name: fullName || null })
                     });
-                    const data = await res.json();
-                    if (!res.ok) throw new Error(data.detail || "Account creation failed");
-                    showToast("Account created successfully!");
-                } catch (err) {
-                    const banner = document.getElementById("auth-form-error");
-                    if (banner) {
-                        banner.textContent = err.message;
-                        banner.style.display = "block";
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        throw new Error(extractApiError(data, "Could not send verification code."));
                     }
-                    emailInp?.focus();
-                    showToast(err.message, "error");
+                    pendingOtpEmail = email;
+                    setAuthFlowMode("signup-otp", `We sent a 6-digit verification code to ${email}. Enter it below within 10 minutes.`);
+                    startOtpCooldown(data.cooldown_seconds || 60);
+                    showToast("Verification code sent to your email.");
                     return;
                 }
-            }
 
-            // Authenticate & get token
-            try {
-                const res = await fetch(`${API_BASE}/auth/signin`, {
+                if (authFlowMode === "signup-otp") {
+                    const res = await fetch("/api/auth/signup/verify-otp", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ email: pendingOtpEmail, otp_code: otpCode })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        throw new Error(extractApiError(data, "Verification failed."));
+                    }
+                    await completeAuthenticatedLogin(data, `Welcome, ${data.user.full_name || data.user.email}!`);
+                    return;
+                }
+
+                if (authFlowMode === "forgot-email") {
+                    const res = await fetch("/api/auth/forgot-password", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ email })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        throw new Error(extractApiError(data, "Unable to process reset request."));
+                    }
+                    pendingOtpEmail = email;
+                    setAuthFlowMode("forgot-otp", extractApiError(data, `If an account exists for ${email}, enter the 6-digit reset code.`));
+                    startOtpCooldown(data.cooldown_seconds || 60);
+                    showToast("Check your inbox for a 6-digit reset code.");
+                    return;
+                }
+
+                if (authFlowMode === "forgot-otp") {
+                    const res = await fetch("/api/auth/verify-reset-otp", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ email: pendingOtpEmail, otp_code: otpCode })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        throw new Error(extractApiError(data, "Invalid or expired reset code."));
+                    }
+                    pendingResetToken = data.reset_token;
+                    setAuthFlowMode("forgot-newpass");
+                    return;
+                }
+
+                if (authFlowMode === "forgot-newpass") {
+                    const res = await fetch("/api/auth/reset-password", {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ reset_token: pendingResetToken, new_password: password })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        throw new Error(extractApiError(data, "Could not update password."));
+                    }
+                    pendingResetToken = "";
+                    await completeAuthenticatedLogin(data, "Password updated and signed in.");
+                    return;
+                }
+
+                // Default: signin
+                const res = await fetch("/api/auth/signin", {
                     method: "POST",
+                    credentials: "include",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ email, password })
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 if (!res.ok) {
-                    const banner = document.getElementById("auth-form-error");
-                    if (banner) {
-                        banner.textContent = data.detail || "Authentication failed";
-                        banner.style.display = "block";
-                    }
                     passInp?.focus();
-                    throw new Error(data.detail || "Authentication failed");
+                    throw new Error(extractApiError(data, "Authentication failed."));
                 }
-
-                currentAuthToken = data.access_token;
-                currentUser = data.user;
-                localStorage.setItem("auth_token", currentAuthToken);
-
-                renderUserProfileUI();
-                showWorkspace();
-                navigateTo("overview-view");
-                await loadForms();
-                showToast(`Signed in as ${currentUser.full_name || currentUser.email}`);
+                await completeAuthenticatedLogin(data);
             } catch (err) {
                 const banner = document.getElementById("auth-form-error");
                 if (banner) {
@@ -3983,13 +4405,22 @@
                     banner.style.display = "block";
                 }
                 showToast(err.message, "error");
+            } finally {
+                if (submitBtn && submitBtn.textContent === "Please wait...") {
+                    submitBtn.textContent = prevBtnText;
+                }
+                if (submitBtn) submitBtn.disabled = false;
             }
         }
 
-        function handleSignOut() {
+        async function handleSignOut() {
+            stopOtpCooldown();
             currentAuthToken = null;
             currentUser = null;
             localStorage.removeItem("auth_token");
+            try {
+                await fetch("/api/auth/logout", { method: "POST", credentials: "include" });
+            } catch (e) {}
             showAuthView("signin");
             showToast("Signed out successfully.");
         }
@@ -4022,13 +4453,13 @@
         }
 
         function syncDrawerUserInfo() {
-            const topAvatar = document.getElementById("top-avatar");
             const topName = document.getElementById("top-user-name");
             const topEmail = document.getElementById("top-user-email");
             const dAvatar = document.getElementById("drawer-avatar");
             const dName = document.getElementById("drawer-user-name");
             const dEmail = document.getElementById("drawer-user-email");
-            if (topAvatar && dAvatar) dAvatar.textContent = topAvatar.textContent;
+            const displayName = currentUser ? (currentUser.full_name || currentUser.email.split("@")[0]) : (topName ? topName.textContent : "User");
+            if (dAvatar) setAvatarContent(dAvatar, displayName, currentUser?.avatar_url);
             if (topName && dName) dName.textContent = topName.textContent;
             if (topEmail && dEmail) dEmail.textContent = topEmail.textContent;
         }
@@ -5681,7 +6112,7 @@
                                     <div style="display: inline-flex; align-items: center; gap: 0.5rem; background: var(--bg-input); padding: 0.35rem 0.65rem; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                                         <span style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.8rem; color: var(--cyan);">${UI_ICONS.file} ${escapeHtml(fileName)}${sizeStr}</span>
                                         ${resp.file_id ? `
-                                            <button type="button" class="btn btn-primary" onclick="event.stopPropagation(); downloadSubmissionFile('${resp.file_id}', '${escapeHtml(fileName)}')">
+                                            <button type="button" class="btn btn-primary" data-file-id="${escapeHtml(String(resp.file_id))}" data-file-name="${escapeHtml(String(fileName))}" onclick="event.stopPropagation(); downloadSubmissionFileFromBtn(this)">
                                                 ${UI_ICONS.download} Download
                                             </button>
                                         ` : ''}
@@ -5797,16 +6228,21 @@
             }
         }
 
+        function downloadSubmissionFileFromBtn(btn) {
+            if (!btn || !btn.dataset) return;
+            downloadSubmissionFile(btn.dataset.fileId || "", btn.dataset.fileName || "attachment");
+        }
+
         async function downloadSubmissionFile(fileId, fileName) {
             try {
                 showToast(`Requesting secure download token for ${fileName}...`);
-                const headers = {};
-                if (currentAuthToken) headers["Authorization"] = `Bearer ${currentAuthToken}`;
-
-                const res = await fetch(`${API_BASE}/files/${fileId}`, { headers });
+                const res = await fetch(`${API_BASE}/files/${encodeURIComponent(fileId)}`, {
+                    credentials: "include",
+                    headers: authHeaders()
+                });
                 if (!res.ok) {
                     const err = await res.json().catch(() => ({}));
-                    throw new Error(err.detail || "Download authorization failed");
+                    throw new Error(err.message || err.detail || "Download authorization failed");
                 }
 
                 const data = await res.json();
@@ -5909,7 +6345,7 @@
                                 <div style="display: inline-flex; align-items: center; gap: 0.55rem;">
                                     <span style="display: inline-flex; align-items: center; gap: 0.35rem; color: var(--cyan);">${UI_ICONS.file} ${escapeHtml(String(fName))}</span>
                                     ${item.file_id ? `
-                                        <button type="button" class="btn btn-primary" onclick="downloadSubmissionFile('${item.file_id}', '${escapeHtml(String(fName))}')">
+                                        <button type="button" class="btn btn-primary" data-file-id="${escapeHtml(String(item.file_id))}" data-file-name="${escapeHtml(String(fName))}" onclick="downloadSubmissionFileFromBtn(this)">
                                             ${UI_ICONS.download} Download
                                         </button>
                                     ` : ""}

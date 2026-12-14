@@ -8,7 +8,9 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 
-from app.api.deps import DatabaseSession, OptionalCurrentUser
+from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
+from app.core.errors import AppAPIError
+from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.core.security import create_file_download_token, decode_file_download_token
 from app.db.d1 import D1Database, uploaded_file_from_row, utcnow_iso
 from app.schemas.uploaded_file import FileDownloadTokenResponse, UploadedFileResponse
@@ -66,6 +68,32 @@ async def upload_file(
     db: D1Database = DatabaseSession,
     current_user: Optional[SimpleNamespace] = OptionalCurrentUser,
 ) -> UploadedFileResponse:
+    client_ip = get_client_ip(request)
+    ok, retry_after = await check_rate_limit(db, f"upload_ip:{client_ip}", 30, 15 * 60)
+    if not ok:
+        raise AppAPIError(
+            status_code=429,
+            code="rate_limit_exceeded",
+            message="Too many file uploads from your network. Please try again later.",
+            retry_after=retry_after,
+        )
+
+    if form_id is not None:
+        form_row = await db.fetch_one("SELECT id, status, owner_id FROM forms WHERE id = ? LIMIT 1", str(form_id))
+        if not form_row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target form not found.")
+        if form_row.get("status") == "archived":
+            raise HTTPException(status_code=status.HTTP_410_GONE, detail="This form is archived.")
+        if form_row.get("status") != "published":
+            if (
+                current_user is None
+                or (str(form_row.get("owner_id")) != str(current_user.id) and not getattr(current_user, "is_admin", False))
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot upload files to an unpublished form.",
+                )
+
     if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -143,7 +171,7 @@ async def upload_file(
 async def get_file_download_token(
     file_id: uuid.UUID,
     db: D1Database = DatabaseSession,
-    current_user: Optional[SimpleNamespace] = OptionalCurrentUser,
+    current_user: SimpleNamespace = CurrentUser,
 ) -> FileDownloadTokenResponse:
     row = await db.fetch_one("SELECT * FROM uploaded_files WHERE id = ?", str(file_id))
     if not row:
@@ -153,25 +181,25 @@ async def get_file_download_token(
         )
 
     file_record = uploaded_file_from_row(row)
+    is_admin = getattr(current_user, "is_admin", False)
 
     if file_record.form_id is not None:
         form_row = await db.fetch_one(
             "SELECT owner_id FROM forms WHERE id = ?", str(file_record.form_id)
         )
-        if form_row and form_row.get("owner_id"):
-            if current_user is None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Authentication required to download this file.",
-                )
-            if (
-                str(form_row["owner_id"]) != str(current_user.id)
-                and not getattr(current_user, "is_admin", False)
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="You do not have permission to access this file.",
-                )
+        owner_id = form_row.get("owner_id") if form_row else None
+        if not is_admin and (not owner_id or str(owner_id) != str(current_user.id)):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to access this file.",
+            )
+    elif not is_admin and (
+        not file_record.uploaded_by_id or str(file_record.uploaded_by_id) != str(current_user.id)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access this file.",
+        )
 
     token = create_file_download_token(file_record.id, expires_minutes=10)
     download_url = f"/api/v1/download?token={token}"

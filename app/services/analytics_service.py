@@ -41,12 +41,15 @@ from app.services.form_service import get_form_or_404
 
 
 def _assert_form_access(form: SimpleNamespace, current_user: Any) -> None:
-    if (
-        current_user is not None
-        and form.owner_id is not None
-        and form.owner_id != current_user.id
-        and not getattr(current_user, "is_admin", False)
-    ):
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to view analytics or responses for this form.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if getattr(current_user, "is_admin", False):
+        return
+    if form.owner_id is None or form.owner_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have permission to view analytics or responses for this form.",

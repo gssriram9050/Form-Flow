@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from app.db.d1 import D1Database
 
 from app.api.deps import DatabaseSession, OptionalCurrentUser
+from app.core.errors import AppAPIError
+from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.schemas.form import (
     PublicFormResponse,
     PublicStartResponse,
@@ -69,7 +71,7 @@ async def start_public_form_session(
     """
     Record when a respondent opens a public form.
     """
-    client_ip = request.client.host if request.client else None
+    client_ip = get_client_ip(request)
     user_agent = request.headers.get("user-agent")
     submitted_by_id = current_user.id if current_user else None
 
@@ -106,7 +108,24 @@ async def submit_form_response(
     """
     Persist respondent answers to the active form version.
     """
-    client_ip = request.client.host if request.client else None
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > 262144:
+        raise AppAPIError(
+            status_code=413,
+            code="payload_too_large",
+            message="Submission payload is too large. Maximum size is 256 KB.",
+        )
+
+    client_ip = get_client_ip(request)
+    ok, retry_after = await check_rate_limit(db, f"public_submit_ip:{client_ip}", 30, 60)
+    if not ok:
+        raise AppAPIError(
+            status_code=429,
+            code="rate_limit_exceeded",
+            message="Too many submissions sent from your network. Please wait a moment and try again.",
+            retry_after=retry_after,
+        )
+
     user_agent = request.headers.get("user-agent")
     submitted_by_id = current_user.id if current_user else None
 

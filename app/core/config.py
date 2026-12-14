@@ -1,4 +1,4 @@
-"""Application static metadata configuration (Cloudflare Workers compatible)."""
+"""Application metadata and Worker runtime configuration (Cloudflare Workers compatible)."""
 from dataclasses import dataclass
 from app.core.runtime_env import get_env_var
 
@@ -14,6 +14,8 @@ class Settings:
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
     DATABASE_NAME: str = "formflow-db"
+    SESSION_COOKIE_NAME: str = "ff_session"
+    OAUTH_COOKIE_NAME: str = "ff_oauth"
 
     @property
     def DEBUG(self) -> bool:
@@ -26,6 +28,63 @@ class Settings:
         if not secret:
             raise RuntimeError("SECRET_KEY binding is not configured in Worker env.")
         return secret
+
+    @property
+    def APP_DISPLAY_NAME(self) -> str:
+        return (get_env_var("APP_NAME", "FormFlow") or "FormFlow").strip()
+
+    @property
+    def APP_BASE_URL(self) -> str:
+        return (get_env_var("APP_BASE_URL", "http://127.0.0.1:8787") or "http://127.0.0.1:8787").strip().rstrip("/")
+
+    @property
+    def SUPPORT_EMAIL(self) -> str:
+        return (get_env_var("SUPPORT_EMAIL", "support@formflow.local") or "support@formflow.local").strip()
+
+    @property
+    def OWNER_DETAILS(self) -> str:
+        return (get_env_var("OWNER_DETAILS", "FormFlow") or "FormFlow").strip()
+
+    @property
+    def RESEND_API_KEY(self) -> str:
+        return (get_env_var("RESEND_API_KEY", "") or "").strip()
+
+    @property
+    def RESEND_FROM_EMAIL(self) -> str:
+        return (get_env_var("RESEND_FROM_EMAIL", "FormFlow <noreply@formflow.local>") or "").strip()
+
+    @property
+    def RESEND_API_URL(self) -> str:
+        return (get_env_var("RESEND_API_URL", "https://api.resend.com/emails") or "https://api.resend.com/emails").strip()
+
+    @property
+    def GOOGLE_CLIENT_ID(self) -> str:
+        return (get_env_var("GOOGLE_CLIENT_ID", "") or "").strip()
+
+    @property
+    def GOOGLE_CLIENT_SECRET(self) -> str:
+        return (get_env_var("GOOGLE_CLIENT_SECRET", "") or "").strip()
+
+    @property
+    def GOOGLE_AUTH_URL(self) -> str:
+        return (
+            get_env_var("GOOGLE_AUTH_URL", "https://accounts.google.com/o/oauth2/v2/auth")
+            or "https://accounts.google.com/o/oauth2/v2/auth"
+        ).strip()
+
+    @property
+    def GOOGLE_TOKEN_URL(self) -> str:
+        return (
+            get_env_var("GOOGLE_TOKEN_URL", "https://oauth2.googleapis.com/token")
+            or "https://oauth2.googleapis.com/token"
+        ).strip()
+
+    @property
+    def GOOGLE_USERINFO_URL(self) -> str:
+        return (
+            get_env_var("GOOGLE_USERINFO_URL", "https://openidconnect.googleapis.com/v1/userinfo")
+            or "https://openidconnect.googleapis.com/v1/userinfo"
+        ).strip()
 
 
 settings = Settings()

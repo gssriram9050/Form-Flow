@@ -106,6 +106,94 @@ async def get_form_or_404(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace
     return form_from_row(row)
 
 
+def assert_form_owner(form: SimpleNamespace, current_user: Any) -> None:
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required to access this form.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if getattr(current_user, "is_admin", False):
+        return
+    if form.owner_id is None or form.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to access or modify this form.",
+        )
+
+
+async def assert_form_owner_by_id(
+    db: D1Database, form_id: uuid.UUID, current_user: Any
+) -> SimpleNamespace:
+    form = await get_form_or_404(db, form_id)
+    assert_form_owner(form, current_user)
+    return form
+
+
+async def assert_field_owner(
+    db: D1Database,
+    field_id: uuid.UUID,
+    current_user: Any,
+    expected_form_id: Optional[uuid.UUID] = None,
+) -> SimpleNamespace:
+    row = await db.fetch_one(
+        """
+        SELECT f.*
+        FROM fields fld
+        JOIN form_versions fv ON fv.id = fld.form_version_id
+        JOIN forms f ON f.id = fv.form_id
+        WHERE fld.id = ?
+        LIMIT 1
+        """,
+        str(field_id),
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Field with ID '{field_id}' not found.",
+        )
+    form = form_from_row(row)
+    if expected_form_id is not None and form.id != expected_form_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Field '{field_id}' does not belong to form '{expected_form_id}'.",
+        )
+    assert_form_owner(form, current_user)
+    return form
+
+
+async def assert_rule_owner(
+    db: D1Database,
+    rule_id: uuid.UUID,
+    current_user: Any,
+    expected_form_id: Optional[uuid.UUID] = None,
+) -> SimpleNamespace:
+    row = await db.fetch_one(
+        """
+        SELECT f.*
+        FROM conditional_rules r
+        JOIN form_versions fv ON fv.id = r.form_version_id
+        JOIN forms f ON f.id = fv.form_id
+        WHERE r.id = ?
+        LIMIT 1
+        """,
+        str(rule_id),
+    )
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Conditional rule with ID '{rule_id}' not found.",
+        )
+    form = form_from_row(row)
+    if expected_form_id is not None and form.id != expected_form_id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Rule '{rule_id}' does not belong to form '{expected_form_id}'.",
+        )
+    assert_form_owner(form, current_user)
+    return form
+
+
 async def _get_active_version(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace:
     row = await db.fetch_one(
         """
@@ -260,11 +348,17 @@ async def list_forms(
     owner_id: Optional[uuid.UUID] = None,
     search: Optional[str] = None,
     status_filter: Optional[str] = None,
+    is_admin: bool = False,
 ) -> List[FormResponse]:
     clauses = ["1=1"]
     params: List[Any] = []
 
-    if owner_id is not None:
+    if not is_admin:
+        if owner_id is None:
+            return []
+        clauses.append("f.owner_id = ?")
+        params.append(str(owner_id))
+    elif owner_id is not None:
         clauses.append("f.owner_id = ?")
         params.append(str(owner_id))
 
@@ -1282,6 +1376,11 @@ async def _get_published_version_by_slug(
             status_code=status.HTTP_410_GONE,
             detail="This form has been archived and is no longer accepting submissions.",
         )
+    if row.get("parent_form_status") != "published" or not to_bool(row.get("is_published", 0)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This form is not currently published or accepting submissions.",
+        )
     latest_pub = await db.fetch_one(
         """
         SELECT * FROM form_versions
@@ -1430,6 +1529,7 @@ async def submit_public_response(
     visibility_map, required_map = compute_form_state(rules, fields, submitted_values)
 
     errors: Dict[str, str] = {}
+    verified_file_claims: List[Tuple[str, str]] = []
     for field in fields:
         is_vis = visibility_map.get(field.id, not field.is_hidden)
         is_req = required_map.get(field.id, field.is_required)
@@ -1437,6 +1537,30 @@ async def submit_public_response(
         err = validate_field_value(field, val, is_required=is_req, is_visible=is_vis)
         if err:
             errors[str(field.id)] = err
+            continue
+        if is_vis and field.field_type.lower() == "file_upload" and val is not None and str(val).strip():
+            file_lookup = str(val).strip()
+            file_row = await db.fetch_one(
+                """
+                SELECT id, form_id, submission_id FROM uploaded_files
+                WHERE id = ? OR file_path = ? OR stored_name = ?
+                LIMIT 1
+                """,
+                file_lookup,
+                file_lookup,
+                file_lookup,
+            )
+            if (
+                not file_row
+                or file_row.get("submission_id") is not None
+                or (
+                    file_row.get("form_id") is not None
+                    and str(file_row["form_id"]) != str(version.form_id)
+                )
+            ):
+                errors[str(field.id)] = "Uploaded file reference is invalid or has already been claimed. Please upload the file again."
+            else:
+                verified_file_claims.append((str(field.id), str(file_row["id"])))
 
     if errors:
         return JSONResponse(
@@ -1524,6 +1648,7 @@ async def submit_public_response(
             )
         )
 
+    claimed_file_by_field = dict(verified_file_claims)
     for field in fields:
         is_vis = visibility_map.get(field.id, not field.is_hidden)
         if not is_vis or field.id not in submitted_values:
@@ -1555,17 +1680,18 @@ async def submit_public_response(
         )
 
         if field.field_type.lower() == "file_upload":
-            file_lookup = str(raw_val).strip()
-            statements.append(
-                (
-                    """
-                    UPDATE uploaded_files
-                    SET submission_id = ?, form_id = COALESCE(form_id, ?), updated_at = ?
-                    WHERE id = ? OR file_path = ? OR stored_name = ?
-                    """,
-                    (submission_id, str(version.form_id), now_iso, file_lookup, file_lookup, file_lookup),
+            claimed_id = claimed_file_by_field.get(str(field.id))
+            if claimed_id:
+                statements.append(
+                    (
+                        """
+                        UPDATE uploaded_files
+                        SET submission_id = ?, form_id = COALESCE(form_id, ?), updated_at = ?
+                        WHERE id = ? AND submission_id IS NULL
+                        """,
+                        (submission_id, str(version.form_id), now_iso, claimed_id),
+                    )
                 )
-            )
 
     await db.batch(statements)
 
@@ -1583,6 +1709,7 @@ async def get_form_submissions(
     db: D1Database, form_id: uuid.UUID, current_user: Any = None
 ) -> FormSubmissionsListResponse:
     form = await get_form_or_404(db, form_id)
+    assert_form_owner(form, current_user)
 
     sub_rows = await db.fetch_all(
         """
@@ -1706,6 +1833,10 @@ async def get_form_submissions(
 
 form_service = SimpleNamespace(
     get_form_or_404=get_form_or_404,
+    assert_form_owner=assert_form_owner,
+    assert_form_owner_by_id=assert_form_owner_by_id,
+    assert_field_owner=assert_field_owner,
+    assert_rule_owner=assert_rule_owner,
     create_form=create_form,
     list_forms=list_forms,
     get_form_schema=get_form_schema,

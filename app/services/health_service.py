@@ -33,7 +33,7 @@ class HealthService:
                 details={"engine": "Cloudflare D1"},
                 error=None,
             )
-        except Exception as exc:
+        except Exception:
             latency = round((time.perf_counter() - start_time) * 1000, 2)
             return False, DatabaseHealthResponse(
                 status="disconnected",
@@ -42,5 +42,5 @@ class HealthService:
                 server_version=None,
                 latency_ms=latency,
                 details={"engine": "Cloudflare D1"},
-                error=str(exc),
+                error="Database connectivity check failed.",
             )

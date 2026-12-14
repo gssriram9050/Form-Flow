@@ -1,4 +1,4 @@
-"""Transactional email delivery via Resend with FormFlow Obsidian-Slate templates."""
+"""Transactional email delivery via Resend with neon-themed FormFlow templates."""
 import html
 import json
 import logging
@@ -64,6 +64,10 @@ def _render_email_shell(
     intro_html: str,
     highlight_html: str,
     outro_html: str,
+    accent_hex: str,
+    pill_bg: str,
+    pill_border: str,
+    pill_text: str,
 ) -> str:
     app_name = html.escape(cfg.app_name, quote=True)
     frontend_url = html.escape(cfg.app_frontend_url, quote=True)
@@ -79,20 +83,23 @@ def _render_email_shell(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#080A0F;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#F8FAFC;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#080A0F;padding:32px 16px;">
+<body style="margin:0;padding:0;background-color:#0B1120;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#F8FAFC;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#0B1120;padding:32px 16px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;background-color:#0F131C;border:1px solid #232A3B;border-radius:14px;overflow:hidden;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#0F172A;border:1px solid #1E293B;border-radius:14px;overflow:hidden;">
           <tr>
-            <td style="padding:20px 28px;background-color:#151B28;border-bottom:1px solid #232A3B;">
+            <td style="height:4px;background-color:{accent_hex};font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td style="padding:20px 28px;background-color:#0F172A;border-bottom:1px solid #1E293B;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
                   <td style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#F8FAFC;">
-                    <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background-color:#6366F1;margin-right:8px;vertical-align:middle;"></span>{app_name}
+                    <span style="display:inline-block;width:10px;height:10px;border-radius:3px;background-color:{accent_hex};margin-right:9px;vertical-align:middle;"></span>{app_name}
                   </td>
                   <td align="right">
-                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:rgba(99,102,241,0.14);border:1px solid rgba(129,140,248,0.32);color:#A5B4FC;font-size:11px;font-weight:600;letter-spacing:0.04em;text-transform:uppercase;">{safe_badge}</span>
+                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:{pill_bg};border:1px solid {pill_border};color:{pill_text};font-size:11px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;">{safe_badge}</span>
                   </td>
                 </tr>
               </table>
@@ -100,7 +107,7 @@ def _render_email_shell(
           </tr>
           <tr>
             <td style="padding:28px;">
-              <h1 style="margin:0 0 12px 0;font-size:20px;line-height:1.35;font-weight:700;color:#F8FAFC;letter-spacing:-0.015em;">{safe_title}</h1>
+              <h1 style="margin:0 0 12px 0;font-size:21px;line-height:1.35;font-weight:700;color:#F8FAFC;letter-spacing:-0.015em;">{safe_title}</h1>
               <p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#CBD5E1;">{safe_greeting}</p>
               <div style="font-size:14px;line-height:1.65;color:#CBD5E1;margin-bottom:20px;">{intro_html}</div>
               {highlight_html}
@@ -108,10 +115,10 @@ def _render_email_shell(
             </td>
           </tr>
           <tr>
-            <td style="padding:16px 28px;background-color:#0B0E16;border-top:1px solid #232A3B;font-size:12px;line-height:1.65;color:#94A3B8;">
-              <a href="{frontend_url}" style="color:#818CF8;text-decoration:none;">{frontend_url}</a>
-              <span style="color:#475569;padding:0 6px;">&middot;</span>
-              <a href="mailto:{support_email}" style="color:#818CF8;text-decoration:none;">{support_email}</a>
+            <td style="padding:18px 28px;background-color:#0B1120;border-top:1px solid #1E293B;font-size:12px;line-height:1.7;color:#94A3B8;">
+              <div style="color:#E2E8F0;font-weight:600;margin-bottom:2px;">FormFlow &mdash; Dynamic Workflow &amp; Form Automation</div>
+              <div>Workspace: <a href="{frontend_url}" style="color:{accent_hex};text-decoration:none;">{frontend_url}</a></div>
+              <div>Support: <a href="mailto:{support_email}" style="color:{accent_hex};text-decoration:none;">{support_email}</a></div>
             </td>
           </tr>
         </table>
@@ -270,6 +277,14 @@ def schedule_background_email(coro: Coroutine[Any, Any, None]) -> None:
         pass
 
 
+def _plain_text_footer(cfg: EmailRuntimeConfig) -> str:
+    return (
+        "FormFlow: Dynamic Workflow & Form Automation\n"
+        f"Workspace: {cfg.app_frontend_url}\n"
+        f"Support: {cfg.support_email}\n"
+    )
+
+
 def build_signup_otp_email(cfg: EmailRuntimeConfig, recipient_name: Optional[str], otp_code: str) -> Tuple[str, str, str]:
     name = recipient_name.strip() if recipient_name and recipient_name.strip() else "there"
     safe_code = html.escape(otp_code, quote=True)
@@ -277,25 +292,28 @@ def build_signup_otp_email(cfg: EmailRuntimeConfig, recipient_name: Optional[str
     subject = f"Verify your {cfg.app_name} email ({otp_code})"
     html_body = _render_email_shell(
         cfg=cfg,
-        title="Verify your email",
-        badge="Verification",
+        title=f"Verify your {cfg.app_name} email",
+        badge="EMAIL VERIFICATION",
         greeting=f"Hi {name},",
-        intro_html=f"Enter this 6-digit code in {safe_app} to verify your email address:",
+        intro_html=f"Enter this 6-digit verification code in {safe_app} to confirm your email address and activate your workspace.",
         highlight_html=(
-            f'<div style="background-color:#0B0E16;border:1px solid #312E81;border-radius:10px;padding:18px;text-align:center;">'
-            f'<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:8px;color:#A5B4FC;">{safe_code}</div>'
-            f'<div style="margin-top:8px;font-size:12px;color:#94A3B8;">Valid for 10 minutes</div>'
+            f'<div style="background-color:#0B1120;border:1px solid rgba(56,189,248,0.38);border-radius:10px;padding:20px;text-align:center;">'
+            f'<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#38BDF8;">{safe_code}</div>'
+            f'<div style="margin-top:8px;font-size:12px;color:#94A3B8;">Expires in 10 minutes</div>'
             f"</div>"
         ),
-        outro_html="If you didn't request this code, you can ignore this email.",
+        outro_html="Didn't request this signup? You can safely ignore this email and no account will be created.",
+        accent_hex="#38BDF8",
+        pill_bg="rgba(56,189,248,0.14)",
+        pill_border="rgba(56,189,248,0.38)",
+        pill_text="#7DD3FC",
     )
     text_body = (
         f"Hi {name},\n\n"
         f"Your {cfg.app_name} verification code is {otp_code}.\n"
-        f"It expires in 10 minutes.\n\n"
-        f"If you didn't request this code, you can ignore this email.\n\n"
-        f"{cfg.app_frontend_url}\n"
-        f"{cfg.support_email}\n"
+        f"This code expires in 10 minutes.\n\n"
+        f"Didn't request this signup? You can ignore this email and no account will be created.\n\n"
+        + _plain_text_footer(cfg)
     )
     return subject, html_body, text_body
 
@@ -310,26 +328,30 @@ def build_welcome_email(cfg: EmailRuntimeConfig, recipient_name: Optional[str], 
     html_body = _render_email_shell(
         cfg=cfg,
         title=f"Welcome to {cfg.app_name}",
-        badge="Account Ready",
+        badge="ACCOUNT ACTIVE",
         greeting=f"Hi {name},",
         intro_html=(
-            f"Your {safe_app} account is ready via {html.escape(method_note)}. "
-            "You can create forms, set up conditional logic, publish shareable links, and review responses."
+            f"Your {safe_app} account is now active via {html.escape(method_note)}. "
+            "Build dynamic forms, configure conditional logic rules, automate digital workflows, and inspect real-time analytics from one workspace."
         ),
         highlight_html=(
-            f'<div style="text-align:left;padding:4px 0;">'
-            f'<a href="{safe_frontend}" style="display:inline-block;padding:11px 20px;background-color:#4F46E5;color:#FFFFFF;font-size:13px;font-weight:600;border-radius:8px;text-decoration:none;">Open {safe_app}</a>'
+            f'<div style="background-color:#0B1120;border:1px solid rgba(16,185,129,0.34);border-radius:10px;padding:18px 20px;">'
+            f'<a href="{safe_frontend}" style="display:inline-block;padding:11px 20px;background-color:#10B981;color:#052E16;font-size:13px;font-weight:700;border-radius:8px;text-decoration:none;">Open FormFlow Workspace</a>'
             f"</div>"
         ),
-        outro_html=f'Questions or issues? Write to <a href="mailto:{safe_support}" style="color:#818CF8;text-decoration:none;">{safe_support}</a>.',
+        outro_html=f'Need help getting started? Reach support anytime at <a href="mailto:{safe_support}" style="color:#10B981;text-decoration:none;">{safe_support}</a>.',
+        accent_hex="#10B981",
+        pill_bg="rgba(16,185,129,0.14)",
+        pill_border="rgba(16,185,129,0.38)",
+        pill_text="#6EE7B7",
     )
     text_body = (
         f"Hi {name},\n\n"
-        f"Your {cfg.app_name} account is ready via {method_note}.\n"
-        f"Open your workspace: {cfg.app_frontend_url}\n\n"
-        f"Questions or issues? Contact {cfg.support_email}.\n\n"
-        f"{cfg.app_frontend_url}\n"
-        f"{cfg.support_email}\n"
+        f"Welcome to {cfg.app_name}. Your account is active via {method_note}.\n"
+        f"Build dynamic forms, configure conditional logic, and automate data workflows:\n"
+        f"Open FormFlow Workspace: {cfg.app_frontend_url}\n\n"
+        f"Support: {cfg.support_email}\n\n"
+        + _plain_text_footer(cfg)
     )
     return subject, html_body, text_body
 
@@ -341,25 +363,28 @@ def build_reset_otp_email(cfg: EmailRuntimeConfig, recipient_name: Optional[str]
     subject = f"Reset your {cfg.app_name} password ({otp_code})"
     html_body = _render_email_shell(
         cfg=cfg,
-        title="Password reset code",
-        badge="Security",
+        title=f"Reset your {cfg.app_name} password",
+        badge="PASSWORD RESET",
         greeting=f"Hi {name},",
-        intro_html=f"Use this 6-digit code to reset your {safe_app} password:",
+        intro_html=f"Enter this 6-digit verification code to choose a new {safe_app} password:",
         highlight_html=(
-            f'<div style="background-color:#0B0E16;border:1px solid #312E81;border-radius:10px;padding:18px;text-align:center;">'
-            f'<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:8px;color:#A5B4FC;">{safe_code}</div>'
-            f'<div style="margin-top:8px;font-size:12px;color:#94A3B8;">Valid for 10 minutes &middot; Single use</div>'
+            f'<div style="background-color:#0B1120;border:1px solid rgba(245,158,11,0.42);border-radius:10px;padding:20px;text-align:center;">'
+            f'<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#F59E0B;">{safe_code}</div>'
+            f'<div style="margin-top:8px;font-size:12px;color:#FCD34D;">Expires in 10 minutes &middot; Single use</div>'
             f"</div>"
         ),
-        outro_html="If you didn't request a password reset, you can ignore this email and your password will stay the same.",
+        outro_html="Never share this verification code with anyone. FormFlow support will never ask for it. If you did not request a reset, you can ignore this email.",
+        accent_hex="#F59E0B",
+        pill_bg="rgba(245,158,11,0.14)",
+        pill_border="rgba(245,158,11,0.38)",
+        pill_text="#FCD34D",
     )
     text_body = (
         f"Hi {name},\n\n"
         f"Your {cfg.app_name} password reset code is {otp_code}.\n"
-        f"It expires in 10 minutes and works once.\n\n"
-        f"If you didn't request a password reset, ignore this email and your password will stay the same.\n\n"
-        f"{cfg.app_frontend_url}\n"
-        f"{cfg.support_email}\n"
+        f"It expires in 10 minutes and can only be used once.\n\n"
+        f"Never share this code with anyone. If you did not request a password reset, ignore this email.\n\n"
+        + _plain_text_footer(cfg)
     )
     return subject, html_body, text_body
 
@@ -377,27 +402,32 @@ def build_password_changed_email(
     subject = f"Your {cfg.app_name} password was changed"
     html_body = _render_email_shell(
         cfg=cfg,
-        title="Password changed",
-        badge="Security Alert",
+        title=f"Your {cfg.app_name} password was changed",
+        badge="SECURITY ALERT",
         greeting=f"Hi {name},",
         intro_html=(
-            f"Your {safe_app} password was changed on <strong style=\"color:#F8FAFC;\">{safe_time}</strong>, "
-            "and all active sessions have been signed out."
+            f"The password for your {safe_app} account was updated, and all previous sessions were signed out."
         ),
         highlight_html=(
-            f'<div style="background-color:#0B0E16;border:1px solid rgba(16,185,129,0.32);border-radius:10px;padding:14px 16px;font-size:13px;color:#A7F3D0;">'
-            f"Updated: <strong style=\"color:#ECFDF5;\">{safe_time}</strong>"
+            f'<div style="background-color:#0B1120;border:1px solid #1E293B;border-radius:10px;padding:14px 16px;margin-bottom:14px;">'
+            f'<div style="font-size:12px;color:#94A3B8;margin-bottom:4px;">Event Time</div>'
+            f'<div style="font-size:14px;font-weight:700;color:#F8FAFC;margin-bottom:8px;">{safe_time}</div>'
+            f'<div style="font-size:12px;color:#FDA4AF;">All active sessions have been signed out.</div>'
+            f"</div>"
+            f'<div style="background-color:rgba(244,63,94,0.10);border:1px solid rgba(244,63,94,0.42);border-radius:10px;padding:14px 16px;font-size:13px;line-height:1.6;color:#FECDD3;">'
+            f'Didn&rsquo;t make this change? Contact support immediately at <a href="mailto:{safe_support}" style="color:#FDA4AF;font-weight:700;text-decoration:underline;">{safe_support}</a>.'
             f"</div>"
         ),
-        outro_html=(
-            f'If you did not make this change, contact <a href="mailto:{safe_support}" style="color:#818CF8;text-decoration:none;">{safe_support}</a> immediately.'
-        ),
+        outro_html="If this was you, no further action is needed.",
+        accent_hex="#F43F5E",
+        pill_bg="rgba(244,63,94,0.14)",
+        pill_border="rgba(244,63,94,0.40)",
+        pill_text="#FDA4AF",
     )
     text_body = (
         f"Hi {name},\n\n"
-        f"Your {cfg.app_name} password was changed on {formatted_time}, and all active sessions have been signed out. "
-        f"If you did not make this change, contact {cfg.support_email} immediately.\n\n"
-        f"{cfg.app_frontend_url}\n"
-        f"{cfg.support_email}\n"
+        f"Your {cfg.app_name} password was changed on {formatted_time}, and all active sessions have been signed out.\n"
+        f"Didn't make this change? Contact support immediately at {cfg.support_email}.\n\n"
+        + _plain_text_footer(cfg)
     )
     return subject, html_body, text_body

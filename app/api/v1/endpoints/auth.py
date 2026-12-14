@@ -2,20 +2,23 @@
 Authentication API Endpoints (Email + OTP Verification, Password Reset, Google OAuth, Cookies & Bearer).
 """
 import json
+import re
 import secrets
 from types import SimpleNamespace
-from typing import Optional
+from typing import Optional, Tuple
 from urllib import error as urllib_error
 from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, File, Request, Response, UploadFile, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 
 from app.api.deps import CurrentUser, DatabaseSession
 from app.core.config import settings
 from app.core.errors import AppAPIError
+from app.core.kv import kv_delete_key, kv_get_bytes, kv_put_bytes
+from app.core.rate_limit import check_rate_limit
 from app.core.security import (
     clear_oauth_cookie,
     clear_session_cookie,
@@ -407,6 +410,168 @@ async def google_login_callback(
     clear_oauth_cookie(resp)
     set_session_cookie(resp, session_token)
     return resp
+
+
+MAX_AVATAR_BYTES = 1024 * 1024  # 1 MB
+_AVATAR_KEY_RE = re.compile(r"^[0-9a-f-]+_[0-9a-f]{16}\.(jpg|png|webp)$")
+_AVATAR_MIME_BY_EXT = {
+    "jpg": "image/jpeg",
+    "png": "image/png",
+    "webp": "image/webp",
+}
+
+
+def detect_avatar_image_magic(data: bytes) -> Optional[Tuple[str, str]]:
+    """Inspect magic bytes and allow only genuine JPEG, PNG, or WebP images."""
+    if not data or len(data) < 12:
+        return None
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg", "jpg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png", "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    return None
+
+
+@router.post(
+    "/avatar",
+    summary="Upload profile picture (1 MB max; JPEG/PNG/WebP magic-byte validated)",
+)
+async def upload_avatar(
+    request: Request,
+    file: UploadFile = File(...),
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser,
+) -> dict:
+    ok, retry_after = await check_rate_limit(
+        db, f"avatar_upload:{current_user.id}", 10, 15 * 60
+    )
+    if not ok:
+        raise AppAPIError(
+            status_code=429,
+            code="rate_limit_exceeded",
+            message="Too many profile photo updates. Please try again in a few minutes.",
+            retry_after=retry_after,
+        )
+
+    data = await file.read(MAX_AVATAR_BYTES + 1)
+    if not data:
+        raise AppAPIError(
+            status_code=400,
+            code="empty_avatar_file",
+            message="Please select a non-empty JPEG, PNG, or WebP image.",
+        )
+    if len(data) > MAX_AVATAR_BYTES:
+        raise AppAPIError(
+            status_code=400,
+            code="avatar_too_large",
+            message="Profile photo must be 1 MB or smaller.",
+        )
+
+    detected = detect_avatar_image_magic(data)
+    if not detected:
+        raise AppAPIError(
+            status_code=400,
+            code="invalid_avatar_format",
+            message="Unsupported or invalid image file. Only JPEG, PNG, and WebP images are allowed.",
+        )
+    _, ext = detected
+
+    env = request.scope.get("env")
+    kv_uploads = getattr(env, "UPLOADS", None) if env is not None else None
+    if kv_uploads is None:
+        raise AppAPIError(
+            status_code=503,
+            code="storage_unavailable",
+            message="Profile photo storage is temporarily unavailable.",
+        )
+
+    prev_url = getattr(current_user, "avatar_url", None) or ""
+    avatar_key = f"{current_user.id}_{secrets.token_hex(8)}.{ext}"
+    kv_key = f"avatar:{avatar_key}"
+    await kv_put_bytes(kv_uploads, kv_key, data)
+
+    new_avatar_url = f"/api/auth/avatar/{avatar_key}"
+    updated_user = await auth_service.update_user_avatar(db, current_user.id, new_avatar_url)
+
+    if prev_url.startswith("/api/auth/avatar/"):
+        old_key = prev_url.rsplit("/", 1)[-1]
+        if old_key != avatar_key and _AVATAR_KEY_RE.match(old_key):
+            await kv_delete_key(kv_uploads, f"avatar:{old_key}")
+
+    return {
+        "ok": True,
+        "avatar_url": new_avatar_url,
+        "user": UserResponse.model_validate(updated_user or current_user).model_dump(mode="json"),
+    }
+
+
+@router.delete(
+    "/avatar",
+    summary="Remove profile picture",
+)
+async def delete_avatar(
+    request: Request,
+    db: D1Database = DatabaseSession,
+    current_user: SimpleNamespace = CurrentUser,
+) -> dict:
+    env = request.scope.get("env")
+    kv_uploads = getattr(env, "UPLOADS", None) if env is not None else None
+    prev_url = getattr(current_user, "avatar_url", None) or ""
+
+    if kv_uploads is not None and prev_url.startswith("/api/auth/avatar/"):
+        old_key = prev_url.rsplit("/", 1)[-1]
+        if _AVATAR_KEY_RE.match(old_key):
+            await kv_delete_key(kv_uploads, f"avatar:{old_key}")
+
+    updated_user = await auth_service.update_user_avatar(db, current_user.id, None)
+    return {
+        "ok": True,
+        "avatar_url": None,
+        "user": UserResponse.model_validate(updated_user or current_user).model_dump(mode="json"),
+    }
+
+
+@router.get(
+    "/avatar/{avatar_key}",
+    summary="Serve stored user profile picture",
+    include_in_schema=False,
+)
+async def get_avatar_image(
+    avatar_key: str,
+    request: Request,
+) -> Response:
+    if not _AVATAR_KEY_RE.match(avatar_key):
+        raise AppAPIError(status_code=404, code="avatar_not_found", message="Avatar not found.")
+
+    env = request.scope.get("env")
+    kv_uploads = getattr(env, "UPLOADS", None) if env is not None else None
+    if kv_uploads is None:
+        raise AppAPIError(
+            status_code=503,
+            code="storage_unavailable",
+            message="Profile photo storage is temporarily unavailable.",
+        )
+
+    data = await kv_get_bytes(kv_uploads, f"avatar:{avatar_key}")
+    if not data:
+        raise AppAPIError(status_code=404, code="avatar_not_found", message="Avatar not found.")
+
+    detected = detect_avatar_image_magic(data)
+    if not detected:
+        raise AppAPIError(status_code=404, code="avatar_not_found", message="Avatar not found.")
+
+    ext = avatar_key.rsplit(".", 1)[-1].lower()
+    media_type = _AVATAR_MIME_BY_EXT.get(ext, detected[0])
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get(

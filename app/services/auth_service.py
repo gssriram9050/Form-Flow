@@ -715,7 +715,7 @@ class AuthService:
                 UPDATE users
                 SET google_sub = COALESCE(google_sub, ?),
                     full_name = COALESCE(?, full_name),
-                    avatar_url = COALESCE(?, avatar_url),
+                    avatar_url = COALESCE(avatar_url, ?),
                     email_verified = 1,
                     last_login = ?,
                     updated_at = ?
@@ -771,6 +771,21 @@ class AuthService:
             session_version=created.session_version,
         )
         return token, created
+
+    @staticmethod
+    async def update_user_avatar(
+        db: D1Database,
+        user_id: Union[str, uuid.UUID],
+        avatar_url: Optional[str],
+    ) -> Optional[SimpleNamespace]:
+        now_iso = utcnow_iso()
+        await db.execute(
+            "UPDATE users SET avatar_url = ?, updated_at = ? WHERE id = ?",
+            avatar_url,
+            now_iso,
+            str(user_id),
+        )
+        return await AuthService.get_user_by_id(db, user_id)
 
 
 auth_service = AuthService()

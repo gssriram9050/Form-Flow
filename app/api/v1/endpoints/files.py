@@ -10,6 +10,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Respon
 
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
 from app.core.errors import AppAPIError
+from app.core.kv import kv_get_bytes, kv_put_bytes
 from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.core.security import create_file_download_token, decode_file_download_token
 from app.db.d1 import D1Database, uploaded_file_from_row, utcnow_iso
@@ -134,7 +135,7 @@ async def upload_file(
     file_path = f"kv://{stored_name}"
     now = utcnow_iso()
 
-    await _kv_put_bytes(kv_uploads, stored_name, content)
+    await kv_put_bytes(kv_uploads, stored_name, content)
 
     await db.execute(
         """
@@ -254,7 +255,7 @@ async def download_file_by_token(
             detail="Workers KV binding 'UPLOADS' is unavailable.",
         )
 
-    data = await _kv_get_bytes(kv_uploads, file_record.stored_name)
+    data = await kv_get_bytes(kv_uploads, file_record.stored_name)
     if data is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

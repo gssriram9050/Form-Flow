@@ -988,7 +988,7 @@ def _security_csp_for_path(path: str) -> str:
         "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com data:; "
-        "img-src 'self' https://*.googleusercontent.com http://127.0.0.1:* data: blob:; "
+        "img-src 'self' data: blob: https:; "
         "connect-src 'self'; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "

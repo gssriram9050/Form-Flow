@@ -275,6 +275,56 @@
             border-radius: 50%;
         }
 
+        .profile-trigger-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.7rem;
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 3px 6px;
+            cursor: pointer;
+            text-align: left;
+            transition: background var(--transition-fast), border-color var(--transition-fast);
+        }
+
+        .profile-trigger-btn:hover {
+            background: var(--bg-surface-elevated);
+            border-color: var(--border-color);
+        }
+
+        .avatar-crop-stage {
+            position: relative;
+            width: 240px;
+            height: 240px;
+            margin: 0 auto 0.9rem;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #080A0F;
+            border: 1px solid var(--border-strong);
+            touch-action: none;
+            cursor: grab;
+        }
+
+        .avatar-crop-stage:active {
+            cursor: grabbing;
+        }
+
+        .avatar-crop-stage canvas {
+            display: block;
+            width: 240px;
+            height: 240px;
+        }
+
+        .avatar-crop-ring {
+            position: absolute;
+            inset: 0;
+            pointer-events: none;
+            border-radius: 50%;
+            border: 2px solid rgba(129, 140, 248, 0.85);
+            box-shadow: 0 0 0 9999px rgba(8, 10, 15, 0.56);
+        }
+
         .user-details {
             display: flex;
             flex-direction: column;
@@ -2579,11 +2629,13 @@
                 Create Form
             </button>
             <div class="user-pill-container">
-                <div class="avatar-circle" id="top-avatar">U</div>
-                <div class="user-details">
-                    <span class="user-name-txt" id="top-user-name">User</span>
-                    <span class="user-email-txt" id="top-user-email">user@workflow.local</span>
-                </div>
+                <button type="button" class="profile-trigger-btn" title="Manage Profile Photo" onclick="openProfilePhotoModal()">
+                    <div class="avatar-circle" id="top-avatar">U</div>
+                    <div class="user-details">
+                        <span class="user-name-txt" id="top-user-name">User</span>
+                        <span class="user-email-txt" id="top-user-email">user@workflow.local</span>
+                    </div>
+                </button>
                 <button class="btn-signout" title="Sign Out" onclick="handleSignOut()">
                     <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
                 </button>
@@ -2631,7 +2683,7 @@
         </nav>
 
         <div class="mobile-drawer-footer">
-            <div class="mobile-drawer-user">
+            <div class="mobile-drawer-user" style="cursor: pointer;" onclick="closeMobileNav(); openProfilePhotoModal();">
                 <div class="avatar-circle" id="drawer-avatar">U</div>
                 <div class="user-details">
                     <span class="user-name-txt" id="drawer-user-name">User</span>
@@ -2674,7 +2726,7 @@
 
             <form id="auth-form" onsubmit="event.preventDefault(); handleAuthSubmit();" novalidate>
                 <div id="auth-name-group" class="form-group">
-                    <label for="auth-fullname">Full Name</label>
+                    <label for="auth-fullname">Full Name <span style="color: var(--danger);">*</span></label>
                     <input type="text" id="auth-fullname" name="name" autocomplete="name" class="form-control" placeholder="e.g. Alex Morgan" oninput="clearFieldInlineError(this, 'auth-err-fullname')">
                     <div class="field-inline-error" id="auth-err-fullname"></div>
                 </div>
@@ -3745,6 +3797,51 @@
         </div>
     </div>
 
+    <!-- ================================================================= -->
+    <!-- MODAL: Profile Picture Upload & Square Cropper                    -->
+    <!-- ================================================================= -->
+    <div class="modal-overlay" id="modal-profile-photo" style="z-index: 1240;">
+        <div class="modal-dialog" style="max-width: 440px; width: 92%;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; border-bottom: 1px solid var(--border-color); padding-bottom: 0.75rem;">
+                <h3 style="font-size: 1.12rem; font-weight: 700; color: var(--text-primary);">Profile Photo</h3>
+                <button type="button" class="btn-icon" title="Close" onclick="closeProfilePhotoModal()">
+                    <svg class="ui-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 1rem; margin-bottom: 1.15rem; background: var(--bg-input); border: 1px solid var(--border-color); border-radius: 10px; padding: 0.9rem 1rem;">
+                <div class="avatar-circle" id="profile-modal-avatar" style="width: 58px; height: 58px; font-size: 1.3rem;">U</div>
+                <div style="min-width: 0; flex: 1;">
+                    <div id="profile-modal-name" style="font-size: 0.96rem; font-weight: 700; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">User</div>
+                    <div id="profile-modal-email" style="font-size: 0.8rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">user@example.com</div>
+                    <div id="profile-modal-provider" style="font-size: 0.72rem; color: var(--accent); margin-top: 0.25rem;">JPEG, PNG, or WebP (max 1 MB)</div>
+                </div>
+            </div>
+
+            <input type="file" id="profile-avatar-file-input" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" style="display: none;" onchange="handleProfilePhotoFileSelect(event)">
+
+            <div id="profile-cropper-box" style="display: none; margin-bottom: 1rem;">
+                <div class="avatar-crop-stage" id="avatar-crop-stage">
+                    <canvas id="avatar-crop-canvas" width="240" height="240"></canvas>
+                    <div class="avatar-crop-ring"></div>
+                </div>
+                <div style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.35rem;">
+                    <span style="font-size: 0.78rem; color: var(--text-secondary); white-space: nowrap;">Zoom</span>
+                    <input type="range" id="avatar-crop-zoom" min="1" max="3" step="0.05" value="1" style="flex: 1; accent-color: var(--primary);" oninput="updateAvatarCropZoom(this.value)">
+                </div>
+                <div style="font-size: 0.75rem; color: var(--text-muted); text-align: center;">Drag image to frame your square profile photo</div>
+            </div>
+
+            <div class="field-inline-error" id="profile-avatar-error" style="margin-bottom: 0.85rem;"></div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 0.6rem; flex-wrap: wrap;">
+                <button type="button" class="btn btn-danger" id="btn-profile-avatar-remove" style="display: none; margin-right: auto;" onclick="removeProfilePhoto()">Remove</button>
+                <button type="button" class="btn btn-secondary" id="btn-profile-avatar-pick" onclick="document.getElementById('profile-avatar-file-input').click()">Upload Photo</button>
+                <button type="button" class="btn btn-primary" id="btn-profile-avatar-save" style="display: none;" onclick="uploadCroppedProfilePhoto()">Save Photo</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Global Toast Notification -->
     <div id="toast">Operation completed</div>
 
@@ -3787,6 +3884,9 @@
             window.fetch = async function(input, init) {
                 const urlStr = typeof input === "string" ? input : (input && input.url) || "";
                 const isApiCall = urlStr.startsWith("/api/");
+                if (isApiCall && typeof navigator !== "undefined" && navigator.onLine === false) {
+                    throw new TypeError("You appear to be offline. Reconnect to the internet and try again.");
+                }
                 let res;
                 try {
                     res = await _nativeFetch(input, init);
@@ -3901,14 +4001,23 @@
 
         function extractApiError(data, fallback) {
             if (!data) return fallback;
-            return data.message || data.detail || fallback;
+            const msg = data.message || data.detail || fallback;
+            if (data.retry_after && typeof msg === "string" && !/\d+\s*(sec|second|min|minute)/i.test(msg)) {
+                return `${msg} Try again in ${data.retry_after}s.`;
+            }
+            return msg;
         }
 
         function setAvatarContent(circleEl, name, avatarUrl) {
             if (!circleEl) return;
             circleEl.textContent = "";
             const initial = (name || "U").charAt(0).toUpperCase();
-            if (avatarUrl && (avatarUrl.startsWith("https://") || avatarUrl.startsWith("http://127.0.0.1"))) {
+            if (
+                avatarUrl &&
+                (avatarUrl.startsWith("/api/auth/avatar/") ||
+                 avatarUrl.startsWith("https://") ||
+                 avatarUrl.startsWith("http://127.0.0.1"))
+            ) {
                 const img = document.createElement("img");
                 img.src = avatarUrl;
                 img.alt = name || "User avatar";
@@ -3919,6 +4028,243 @@
                 circleEl.appendChild(img);
             } else {
                 circleEl.textContent = initial;
+            }
+        }
+
+        // Profile Photo Upload & Lightweight Canvas Square Cropper
+        const avatarCropState = {
+            img: null,
+            zoom: 1,
+            offsetX: 0,
+            offsetY: 0,
+            dragging: false,
+            lastX: 0,
+            lastY: 0,
+            initialized: false
+        };
+
+        function initAvatarCropperEvents() {
+            if (avatarCropState.initialized) return;
+            const stage = document.getElementById("avatar-crop-stage");
+            if (!stage) return;
+            avatarCropState.initialized = true;
+
+            stage.addEventListener("pointerdown", (e) => {
+                if (!avatarCropState.img) return;
+                avatarCropState.dragging = true;
+                avatarCropState.lastX = e.clientX;
+                avatarCropState.lastY = e.clientY;
+                stage.setPointerCapture?.(e.pointerId);
+            });
+            stage.addEventListener("pointermove", (e) => {
+                if (!avatarCropState.dragging || !avatarCropState.img) return;
+                avatarCropState.offsetX += e.clientX - avatarCropState.lastX;
+                avatarCropState.offsetY += e.clientY - avatarCropState.lastY;
+                avatarCropState.lastX = e.clientX;
+                avatarCropState.lastY = e.clientY;
+                redrawAvatarCropper();
+            });
+            const stopDrag = () => { avatarCropState.dragging = false; };
+            stage.addEventListener("pointerup", stopDrag);
+            stage.addEventListener("pointercancel", stopDrag);
+        }
+
+        function resetAvatarCropperUI() {
+            avatarCropState.img = null;
+            avatarCropState.zoom = 1;
+            avatarCropState.offsetX = 0;
+            avatarCropState.offsetY = 0;
+            const box = document.getElementById("profile-cropper-box");
+            const saveBtn = document.getElementById("btn-profile-avatar-save");
+            const pickBtn = document.getElementById("btn-profile-avatar-pick");
+            const removeBtn = document.getElementById("btn-profile-avatar-remove");
+            const errEl = document.getElementById("profile-avatar-error");
+            const zoomEl = document.getElementById("avatar-crop-zoom");
+            const fileInp = document.getElementById("profile-avatar-file-input");
+            if (box) box.style.display = "none";
+            if (saveBtn) saveBtn.style.display = "none";
+            if (zoomEl) zoomEl.value = "1";
+            if (fileInp) fileInp.value = "";
+            if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+            const hasAvatar = Boolean(currentUser && currentUser.avatar_url);
+            if (pickBtn) pickBtn.textContent = hasAvatar ? "Change Photo" : "Upload Photo";
+            if (removeBtn) removeBtn.style.display = hasAvatar ? "inline-flex" : "none";
+        }
+
+        function openProfilePhotoModal() {
+            if (!currentUser) return;
+            initAvatarCropperEvents();
+            resetAvatarCropperUI();
+            const name = currentUser.full_name || currentUser.email.split("@")[0];
+            setAvatarContent(document.getElementById("profile-modal-avatar"), name, currentUser.avatar_url);
+            const nameEl = document.getElementById("profile-modal-name");
+            const emailEl = document.getElementById("profile-modal-email");
+            if (nameEl) nameEl.textContent = name;
+            if (emailEl) emailEl.textContent = currentUser.email;
+            openModal("modal-profile-photo");
+        }
+
+        function closeProfilePhotoModal() {
+            resetAvatarCropperUI();
+            closeModal("modal-profile-photo");
+        }
+
+        function drawSquareCropToCanvas(canvas, size) {
+            if (!canvas || !avatarCropState.img) return;
+            const ctx = canvas.getContext("2d");
+            const img = avatarCropState.img;
+            const baseScale = Math.max(size / img.naturalWidth, size / img.naturalHeight);
+            const scale = baseScale * avatarCropState.zoom;
+            const drawW = img.naturalWidth * scale;
+            const drawH = img.naturalHeight * scale;
+            const ratio = size / 240;
+            const dx = (size - drawW) / 2 + avatarCropState.offsetX * ratio;
+            const dy = (size - drawH) / 2 + avatarCropState.offsetY * ratio;
+            ctx.fillStyle = "#080A0F";
+            ctx.fillRect(0, 0, size, size);
+            ctx.drawImage(img, dx, dy, drawW, drawH);
+        }
+
+        function redrawAvatarCropper() {
+            const canvas = document.getElementById("avatar-crop-canvas");
+            drawSquareCropToCanvas(canvas, 240);
+        }
+
+        function updateAvatarCropZoom(val) {
+            avatarCropState.zoom = Math.max(1, Math.min(3, Number(val) || 1));
+            redrawAvatarCropper();
+        }
+
+        function handleProfilePhotoFileSelect(event) {
+            const errEl = document.getElementById("profile-avatar-error");
+            if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+            const file = event?.target?.files?.[0];
+            if (!file) return;
+
+            const allowedMimes = ["image/jpeg", "image/png", "image/webp"];
+            const ext = (file.name.split(".").pop() || "").toLowerCase();
+            const allowedExts = ["jpg", "jpeg", "png", "webp"];
+            if (!allowedMimes.includes(file.type) && !allowedExts.includes(ext)) {
+                if (errEl) {
+                    errEl.textContent = "Please choose a JPEG, PNG, or WebP image file.";
+                    errEl.style.display = "block";
+                }
+                event.target.value = "";
+                return;
+            }
+            if (file.size === 0 || file.size > 15 * 1024 * 1024) {
+                if (errEl) {
+                    errEl.textContent = "Please choose a non-empty image smaller than 15 MB.";
+                    errEl.style.display = "block";
+                }
+                event.target.value = "";
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = () => {
+                const img = new Image();
+                img.onload = () => {
+                    avatarCropState.img = img;
+                    avatarCropState.zoom = 1;
+                    avatarCropState.offsetX = 0;
+                    avatarCropState.offsetY = 0;
+                    const zoomEl = document.getElementById("avatar-crop-zoom");
+                    if (zoomEl) zoomEl.value = "1";
+                    const box = document.getElementById("profile-cropper-box");
+                    const saveBtn = document.getElementById("btn-profile-avatar-save");
+                    if (box) box.style.display = "block";
+                    if (saveBtn) saveBtn.style.display = "inline-flex";
+                    redrawAvatarCropper();
+                };
+                img.onerror = () => {
+                    if (errEl) {
+                        errEl.textContent = "Could not load that image. Please select another JPEG, PNG, or WebP file.";
+                        errEl.style.display = "block";
+                    }
+                };
+                img.src = reader.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        async function uploadCroppedProfilePhoto() {
+            if (!avatarCropState.img) return;
+            const errEl = document.getElementById("profile-avatar-error");
+            const saveBtn = document.getElementById("btn-profile-avatar-save");
+            if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+            if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Uploading..."; }
+
+            try {
+                const outCanvas = document.createElement("canvas");
+                outCanvas.width = 256;
+                outCanvas.height = 256;
+                drawSquareCropToCanvas(outCanvas, 256);
+
+                const blob = await new Promise((resolve) => outCanvas.toBlob(resolve, "image/jpeg", 0.88));
+                if (!blob || blob.size > 1024 * 1024) {
+                    throw new Error("Cropped photo exceeds the 1 MB limit. Try another image.");
+                }
+
+                const formData = new FormData();
+                formData.append("file", blob, "avatar.jpg");
+                const res = await fetch("/api/auth/avatar", {
+                    method: "POST",
+                    credentials: "include",
+                    headers: authHeaders(),
+                    body: formData
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(extractApiError(data, "Could not upload profile photo."));
+                }
+                if (data.user) currentUser = data.user;
+                else if (currentUser) currentUser.avatar_url = data.avatar_url;
+
+                renderUserProfileUI();
+                closeProfilePhotoModal();
+                showToast("Profile photo updated.");
+            } catch (err) {
+                if (errEl) {
+                    errEl.textContent = err.message;
+                    errEl.style.display = "block";
+                }
+                showToast(err.message, "error");
+            } finally {
+                if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "Save Photo"; }
+            }
+        }
+
+        async function removeProfilePhoto() {
+            const errEl = document.getElementById("profile-avatar-error");
+            const removeBtn = document.getElementById("btn-profile-avatar-remove");
+            if (errEl) { errEl.style.display = "none"; errEl.textContent = ""; }
+            if (removeBtn) { removeBtn.disabled = true; removeBtn.textContent = "Removing..."; }
+
+            try {
+                const res = await fetch("/api/auth/avatar", {
+                    method: "DELETE",
+                    credentials: "include",
+                    headers: authHeaders()
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(extractApiError(data, "Could not remove profile photo."));
+                }
+                if (data.user) currentUser = data.user;
+                else if (currentUser) currentUser.avatar_url = null;
+
+                renderUserProfileUI();
+                closeProfilePhotoModal();
+                showToast("Profile photo removed.");
+            } catch (err) {
+                if (errEl) {
+                    errEl.textContent = err.message;
+                    errEl.style.display = "block";
+                }
+                showToast(err.message, "error");
+            } finally {
+                if (removeBtn) { removeBtn.disabled = false; removeBtn.textContent = "Remove"; }
             }
         }
 
@@ -4257,6 +4603,13 @@
             const otpCode = (otpInp?.value || "").trim();
 
             let firstInvalid = null;
+
+            if (authFlowMode === "signup") {
+                if (!fullName || fullName.length < 2) {
+                    setFieldInlineError(nameInp, "auth-err-fullname", "Full name is required (at least 2 characters).");
+                    firstInvalid = firstInvalid || nameInp;
+                }
+            }
 
             if (authFlowMode === "signin" || authFlowMode === "signup" || authFlowMode === "forgot-email") {
                 if (!email) {
@@ -4752,6 +5105,12 @@
                 titleInp?.scrollIntoView({ behavior: "smooth", block: "center" });
                 titleInp?.focus({ preventScroll: true });
                 showToast("Form title is required.", "error");
+                return;
+            }
+            if (title.length > 150) {
+                setFieldInlineError(titleInp, "new-form-title-error", "Form title must be 150 characters or fewer.");
+                titleInp?.focus({ preventScroll: true });
+                showToast("Form title must be 150 characters or fewer.", "error");
                 return;
             }
 
@@ -7095,6 +7454,16 @@
                     const vc = f.validation_config || {};
                     if (f.field_type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(val).trim())) {
                         fieldErr = "Please enter a valid email address.";
+                    } else if (f.field_type === "date") {
+                        const rawDate = String(val).trim();
+                        if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate) || Number.isNaN(Date.parse(rawDate))) {
+                            fieldErr = "Please select a valid date.";
+                        }
+                    } else if (f.field_type === "dropdown" && Array.isArray(f.options) && f.options.length > 0) {
+                        const validValues = new Set(f.options.map(o => String(o.value)));
+                        if (!validValues.has(String(val))) {
+                            fieldErr = "Please select a valid option from the list.";
+                        }
                     } else if (f.field_type === "number" || f.field_type === "rating") {
                         const numVal = Number(val);
                         if (Number.isNaN(numVal)) {
@@ -7472,6 +7841,9 @@
 
         function closeModal(id) {
             document.getElementById(id)?.classList.remove("active");
+            if (id === "modal-profile-photo") {
+                resetAvatarCropperUI();
+            }
             if (id === "modal-app-confirm" && confirmModalResolver) {
                 const resolver = confirmModalResolver;
                 confirmModalResolver = null;
@@ -7484,6 +7856,8 @@
             if (e.target.classList && e.target.classList.contains("modal-overlay")) {
                 if (e.target.id === "modal-app-confirm") {
                     resolveConfirmModal(false);
+                } else if (e.target.id) {
+                    closeModal(e.target.id);
                 } else {
                     e.target.classList.remove("active");
                 }

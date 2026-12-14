@@ -588,6 +588,13 @@ class AuthService:
                 message="Your password was already updated. Please sign in or request a new code.",
             )
 
+        if user.hashed_password and await verify_password(new_password, user.hashed_password):
+            raise AppAPIError(
+                status_code=400,
+                code="password_reuse",
+                message="New password must be different from your current password.",
+            )
+
         hashed_pwd = await hash_password(new_password)
         now_iso = utcnow_iso()
         await db.batch(

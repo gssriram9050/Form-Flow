@@ -1141,14 +1141,16 @@ async def _fetch_static_asset(request: Request, asset_path: str) -> Response:
         except Exception:
             return Response(content="Static assets binding unavailable.", status_code=503)
 
-    resp = await assets.fetch(f"https://assets.local{clean_path}")
+    base_origin = f"{request.url.scheme or 'https'}://{request.url.netloc or 'assets.local'}"
+    resp = await assets.fetch(f"{base_origin}{clean_path}")
     for _ in range(3):
-        if resp.status not in (301, 302, 307, 308):
+        if int(resp.status) not in (301, 302, 307, 308):
             break
         loc = resp.headers.get("location")
-        if not loc:
+        if not loc or type(loc).__name__ in ("JsNull", "JsUndefined"):
             break
-        next_url = str(loc) if str(loc).startswith("http") else f"https://assets.local{loc}"
+        loc_str = str(loc)
+        next_url = loc_str if loc_str.startswith("http") else f"{base_origin}{loc_str}"
         resp = await assets.fetch(next_url)
 
     arr_buf = await resp.arrayBuffer()
@@ -1161,7 +1163,12 @@ async def _fetch_static_asset(request: Request, asset_path: str) -> Response:
 
         body = bytes(js.Uint8Array.new(arr_buf).to_py())
 
-    content_type = resp.headers.get("content-type")
+    ct_raw = resp.headers.get("content-type")
+    content_type = (
+        None
+        if (ct_raw is None or type(ct_raw).__name__ in ("JsNull", "JsUndefined"))
+        else str(ct_raw)
+    )
     if not content_type:
         content_type = _guess_static_media_type(clean_path)
 

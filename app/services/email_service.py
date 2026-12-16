@@ -77,65 +77,68 @@ def _render_email_shell(
     pill_bg: str = "rgba(99,102,241,0.16)",
     pill_border: str = "rgba(129,140,248,0.42)",
     pill_text: str = "#A5B4FC",
+    greeting_is_hero: bool = False,
 ) -> str:
-    app_name = html.escape(cfg.app_name, quote=True)
-    frontend_url = html.escape(cfg.app_frontend_url, quote=True)
-    support_email = html.escape(cfg.support_email, quote=True)
+    """Render an Obsidian-Slate company-grade HTML email layout with logo header and unified footer."""
+    safe_app = html.escape(cfg.app_name, quote=True)
     safe_title = html.escape(title, quote=True)
     safe_badge = html.escape(badge, quote=True)
     safe_greeting = html.escape(greeting, quote=True)
+    safe_support = html.escape(cfg.support_email, quote=True)
+    base_url = cfg.app_base_url.rstrip("/")
+    safe_home_url = html.escape(f"{base_url}/", quote=True)
+    safe_logo_url = html.escape(f"{base_url}/logo.png", quote=True)
+    safe_privacy_url = html.escape(f"{base_url}/privacy", quote=True)
+    safe_terms_url = html.escape(f"{base_url}/terms", quote=True)
 
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{safe_title}</title>
-</head>
-<body style="margin:0;padding:0;background-color:#090D16;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#F8FAFC;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#090D16;padding:32px 16px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#0F172A;border:1px solid #1E293B;border-radius:14px;overflow:hidden;">
-          <tr>
-            <td style="height:4px;background-color:{accent_hex};font-size:0;line-height:0;">&nbsp;</td>
-          </tr>
-          <tr>
-            <td style="padding:20px 28px;background-color:#0F172A;border-bottom:1px solid #1E293B;">
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-                <tr>
-                  <td style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#F8FAFC;vertical-align:middle;">
-                    <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background-color:#6366F1;margin-right:8px;vertical-align:middle;"></span><span style="vertical-align:middle;">{app_name}</span>
-                  </td>
-                  <td align="right" style="vertical-align:middle;">
-                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:{pill_bg};border:1px solid {pill_border};color:{pill_text};font-size:10.5px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;">{safe_badge}</span>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:28px;">
-              <h1 style="margin:0 0 12px 0;font-size:21px;line-height:1.35;font-weight:700;color:#F8FAFC;letter-spacing:-0.015em;">{safe_title}</h1>
-              <p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;color:#CBD5E1;">{safe_greeting}</p>
-              <div style="font-size:14px;line-height:1.65;color:#CBD5E1;margin-bottom:20px;">{intro_html}</div>
-              {highlight_html}
-              <div style="font-size:13px;line-height:1.6;color:#94A3B8;margin-top:20px;">{outro_html}</div>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:18px 28px;background-color:#090D16;border-top:1px solid #1E293B;font-size:12px;line-height:1.7;color:#94A3B8;">
-              <div style="color:#E2E8F0;font-weight:600;margin-bottom:2px;">FormFlow &mdash; Dynamic Workflow &amp; Form Automation</div>
-              <div>Workspace: <a href="{frontend_url}" style="color:#818CF8;text-decoration:none;">{frontend_url}</a></div>
-              <div>Support: <a href="mailto:{support_email}" style="color:#38BDF8;text-decoration:none;">{support_email}</a></div>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>"""
+    greeting_style = (
+        "margin:0 0 12px 0;font-size:26px;font-weight:800;line-height:1.22;letter-spacing:-0.025em;color:#F8FAFC;"
+        if greeting_is_hero
+        else "margin:0 0 12px 0;font-size:15px;font-weight:700;line-height:1.5;color:#F8FAFC;"
+    )
+
+    return (
+        "<!DOCTYPE html>"
+        '<html lang="en">'
+        '<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">'
+        f"<title>{safe_title}</title></head>"
+        '<body style="margin:0;padding:0;background-color:#090D16;color:#F8FAFC;'
+        'font-family:Inter,-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;">'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#090D16;padding:32px 16px;">'
+        '<tr><td align="center">'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
+        'style="max-width:580px;background-color:#0F172A;border:1px solid #1E293B;border-radius:16px;overflow:hidden;">'
+        f'<tr><td style="height:3px;background-color:{accent_hex};font-size:0;line-height:0;">&nbsp;</td></tr>'
+        '<tr><td style="padding:22px 28px;border-bottom:1px solid #1E293B;background-color:#0B0F19;">'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0">'
+        '<tr><td style="vertical-align:middle;">'
+        f'<a href="{safe_home_url}" style="text-decoration:none;color:#F8FAFC;">'
+        f'<img src="{safe_logo_url}" alt="{safe_app}" width="28" height="28" '
+        'style="display:inline-block;vertical-align:middle;border-radius:7px;margin-right:10px;border:0;" />'
+        f'<span style="font-size:17px;font-weight:700;letter-spacing:-0.02em;color:#F8FAFC;vertical-align:middle;">{safe_app}</span>'
+        "</a></td>"
+        '<td align="right" style="vertical-align:middle;">'
+        f'<span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;'
+        f'letter-spacing:0.06em;text-transform:uppercase;background-color:{pill_bg};'
+        f'border:1px solid {pill_border};color:{pill_text};">{safe_badge}</span>'
+        "</td></tr></table></td></tr>"
+        '<tr><td style="padding:28px 28px 24px 28px;">'
+        f'<h1 style="margin:0 0 18px 0;font-size:21px;font-weight:700;line-height:1.3;letter-spacing:-0.02em;color:#F8FAFC;">{safe_title}</h1>'
+        f'<p style="{greeting_style}">{safe_greeting}</p>'
+        f'<div style="margin:0 0 20px 0;font-size:14px;line-height:1.68;color:#CBD5E1;">{intro_html}</div>'
+        f'<div style="margin:0 0 20px 0;">{highlight_html}</div>'
+        f'<div style="margin:0;font-size:13px;line-height:1.65;color:#94A3B8;">{outro_html}</div>'
+        "</td></tr>"
+        '<tr><td style="padding:20px 28px;border-top:1px solid #1E293B;background-color:#0B0F19;">'
+        '<div style="font-size:12px;line-height:1.65;color:#94A3B8;">'
+        f'Support: <a href="mailto:{safe_support}" style="color:#818CF8;text-decoration:none;font-weight:600;">{safe_support}</a>'
+        f' &middot; <a href="{safe_privacy_url}" style="color:#CBD5E1;text-decoration:none;">Privacy Policy</a>'
+        f' &middot; <a href="{safe_terms_url}" style="color:#CBD5E1;text-decoration:none;">Terms of Service</a>'
+        "</div>"
+        '<div style="margin-top:6px;font-size:12px;color:#64748B;">&copy; 2026 FormFlow &middot; Sriram G S. All rights reserved.</div>'
+        "</td></tr>"
+        "</table></td></tr></table></body></html>"
+    )
 
 
 def _sanitize_header_address(value: str, label: str) -> str:
@@ -287,10 +290,13 @@ def schedule_background_email(coro: Coroutine[Any, Any, None]) -> None:
 
 
 def _plain_text_footer(cfg: EmailRuntimeConfig) -> str:
+    base_url = cfg.app_base_url.rstrip("/")
     return (
         "FormFlow \u2014 Dynamic Workflow & Form Automation\n"
-        f"Workspace: {cfg.app_frontend_url}\n"
         f"Support: {cfg.support_email}\n"
+        f"Privacy Policy: {base_url}/privacy\n"
+        f"Terms of Service: {base_url}/terms\n"
+        "\u00a9 2026 FormFlow \u00b7 Sriram G S. All rights reserved.\n"
     )
 
 
@@ -344,36 +350,37 @@ def build_welcome_email(
     subject = f"Welcome to {cfg.app_name} \u2014 Your workspace is ready"
     html_body = _render_email_shell(
         cfg=cfg,
-        title=f"Welcome to {cfg.app_name}",
-        badge="WELCOME TO FORMFLOW",
-        greeting=f"Hi {name},",
+        title="Your workspace is ready",
+        badge="WELCOME",
+        greeting=f"Welcome, {name}!",
+        greeting_is_hero=True,
         intro_html=(
-            f"Thank you for joining {safe_app}. Your account is now active via {html.escape(method_note, quote=True)}. "
-            "You can start building dynamic forms, setting up conditional workflows, and collecting responses right away."
+            f"Your {safe_app} account is verified and ready via {html.escape(method_note, quote=True)}. "
+            "Build custom forms with field validation and conditional logic, publish immutable links, and track responses from one workspace."
         ),
         highlight_html=(
-            '<div style="background-color:#090D16;border:1px solid #1E293B;border-radius:10px;padding:18px 20px;">'
-            '<div style="font-size:12px;font-weight:700;letter-spacing:0.05em;text-transform:uppercase;color:#818CF8;margin-bottom:12px;">Quick-Start Onboarding</div>'
-            '<div style="font-size:13px;line-height:1.65;color:#CBD5E1;margin-bottom:8px;"><strong style="color:#F8FAFC;">1. Create or customize your first form</strong> &mdash; Start with the Starter Onboarding template or a blank form schema.</div>'
-            '<div style="font-size:13px;line-height:1.65;color:#CBD5E1;margin-bottom:8px;"><strong style="color:#F8FAFC;">2. Configure smart fields &amp; conditional rules</strong> &mdash; Add validations and dynamic show, hide, or require logic.</div>'
-            '<div style="font-size:13px;line-height:1.65;color:#CBD5E1;margin-bottom:16px;"><strong style="color:#F8FAFC;">3. Share your public form link and monitor live responses</strong> &mdash; Publish cleanly and track submissions in real time.</div>'
-            f'<a href="{safe_frontend}" style="display:inline-block;padding:11px 20px;background-color:#4F46E5;color:#FFFFFF;font-size:13px;font-weight:700;border-radius:8px;text-decoration:none;">Start Onboarding in FormFlow</a>'
+            '<div style="background-color:#090D16;border:1px solid #1E293B;border-radius:12px;padding:20px;">'
+            '<div style="font-size:13px;line-height:1.7;color:#CBD5E1;margin-bottom:18px;">'
+            '<div style="margin-bottom:6px;"><strong style="color:#F8FAFC;">1. Create a form</strong> &mdash; Start from the onboarding template or a blank schema.</div>'
+            '<div style="margin-bottom:6px;"><strong style="color:#F8FAFC;">2. Add rules &amp; publish</strong> &mdash; Apply validations, conditional branches, and version snapshots.</div>'
+            '<div><strong style="color:#F8FAFC;">3. Collect &amp; analyze</strong> &mdash; Share your public URL and monitor submissions live.</div>'
+            "</div>"
+            f'<a href="{safe_frontend}" style="display:inline-block;padding:12px 22px;background-color:#6366F1;color:#FFFFFF;font-size:14px;font-weight:700;border-radius:8px;text-decoration:none;">Open FormFlow Workspace</a>'
             "</div>"
         ),
-        outro_html=f'We are glad to have you with us. Need any assistance? Reach support anytime at <a href="mailto:{safe_support}" style="color:#38BDF8;text-decoration:none;">{safe_support}</a>.',
+        outro_html=f'Need help getting started? Reply to this email or write to <a href="mailto:{safe_support}" style="color:#818CF8;text-decoration:none;">{safe_support}</a>.',
         accent_hex="#6366F1",
         pill_bg="rgba(99,102,241,0.16)",
         pill_border="rgba(129,140,248,0.42)",
         pill_text="#A5B4FC",
     )
     text_body = (
-        f"Hi {name},\n\n"
-        f"Thank you for joining {cfg.app_name}. Your account is now active via {method_note}.\n\n"
-        "Quick-Start Onboarding:\n"
-        "1. Create or customize your first form \u2014 Start with the Starter Onboarding template or a blank form.\n"
-        "2. Configure smart fields & conditional rules \u2014 Add validations and dynamic show/hide/require rules.\n"
-        "3. Share your public form link and monitor live responses \u2014 Publish and track submissions in real time.\n\n"
-        f"Start Onboarding in FormFlow: {cfg.app_frontend_url}\n\n"
+        f"Welcome, {name}!\n\n"
+        f"Your {cfg.app_name} account is verified and ready via {method_note}.\n\n"
+        "1. Create a form \u2014 Start from the onboarding template or a blank schema.\n"
+        "2. Add rules & publish \u2014 Apply validations, conditional branches, and version snapshots.\n"
+        "3. Collect & analyze \u2014 Share your public URL and monitor submissions live.\n\n"
+        f"Open FormFlow Workspace: {cfg.app_frontend_url}\n\n"
         + _plain_text_footer(cfg)
     )
     return subject, html_body, text_body

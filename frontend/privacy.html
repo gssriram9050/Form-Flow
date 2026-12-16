@@ -129,6 +129,26 @@
             main { padding: 28px 16px 44px; }
             .doc-card { padding: 22px 18px; }
         }
+        .header-nav { display: inline-flex; align-items: center; gap: 10px; }
+        .btn-nav-ghost {
+            display: inline-flex; align-items: center; justify-content: center;
+            height: 36px; padding: 0 15px; border-radius: 8px;
+            border: 1px solid #1E293B; background: rgba(15, 23, 42, 0.72);
+            color: #CBD5E1; font-size: 0.875rem; font-weight: 600; text-decoration: none;
+            transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+        .btn-nav-ghost:hover { background: #1E293B; color: #FFFFFF; border-color: #334155; text-decoration: none; }
+        .site-footer .footer-inner {
+            display: flex; flex-wrap: wrap; align-items: center;
+            justify-content: space-between; gap: 12px; text-align: left;
+        }
+        .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+        .footer-links a { color: #CBD5E1; font-weight: 500; }
+        .footer-links a:hover { color: #FFFFFF; }
+        .footer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+        @media (max-width: 600px) {
+            .site-footer .footer-inner { flex-direction: column; align-items: flex-start; }
+        }
     </style>
 </head>
 <body>
@@ -138,7 +158,10 @@
                 <img src="/logo.png" alt="FormFlow Logo" width="28" height="28">
                 <span>FormFlow</span>
             </a>
-            <a href="/app" class="btn-signin">Sign In</a>
+            <nav class="header-nav" aria-label="Primary navigation">
+                <a href="/app?mode=signin" class="btn-nav-ghost">Login</a>
+                <a href="/app?mode=signup" class="btn-signin">Sign Up</a>
+            </nav>
         </div>
     </header>
 
@@ -181,7 +204,7 @@
             <section>
                 <h2>5. Data Retention &amp; Deletion</h2>
                 <p>
-                    Creators can archive forms, manage response retention/archival settings, bulk-delete submissions, and remove uploaded profile photos inside FormFlow at any time. You can also request complete deletion of your account and associated form data anytime by emailing <a href="mailto:gssriram9050@gmail.com">gssriram9050@gmail.com</a>.
+                    Creators can archive forms, manage response retention/archival settings, bulk-delete submissions, and remove uploaded profile photos inside FormFlow at any time. You can also request complete deletion of your account and associated form data anytime by emailing <a href="mailto:gssriram@gssriram.live">gssriram@gssriram.live</a>.
                 </p>
             </section>
         </article>
@@ -189,7 +212,16 @@
 
     <footer class="site-footer">
         <div class="footer-inner">
-            &copy; 2026 FormFlow &middot; By using FormFlow, you agree to our <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a> &middot; <a href="mailto:gssriram9050@gmail.com">gssriram9050@gmail.com</a>.
+            <div class="footer-links">
+                <a href="/">Home</a>
+                <a href="/privacy">Privacy Policy</a>
+                <a href="/terms">Terms of Service</a>
+                <a href="mailto:gssriram@gssriram.live">Contact</a>
+            </div>
+            <div class="footer-meta">
+                <span>Support: <a href="mailto:gssriram@gssriram.live">gssriram@gssriram.live</a></span>
+                <span>&copy; 2026 FormFlow by Sriram G S. All rights reserved.</span>
+            </div>
         </div>
     </footer>
 </body>

@@ -2026,13 +2026,144 @@
             background: #1A2233;
         }
 
-        /* Centered Auth Card */
+        /* Centered Auth Card & Public Auth Chrome */
         .auth-container {
             min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 0;
+        }
+
+        .auth-stage {
+            flex: 1;
+            width: 100%;
             display: flex;
             align-items: center;
             justify-content: center;
             padding: 2rem 1.5rem;
+        }
+
+        .auth-header {
+            width: 100%;
+            border-bottom: 1px solid var(--border-color);
+            background: rgba(11, 15, 25, 0.86);
+            backdrop-filter: blur(10px);
+        }
+
+        .auth-header-inner {
+            max-width: 1040px;
+            margin: 0 auto;
+            padding: 16px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+        }
+
+        .auth-header-brand {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            color: #F8FAFC;
+            font-family: 'Space Grotesk', 'Inter', sans-serif;
+            font-weight: 700;
+            font-size: 1.15rem;
+            letter-spacing: -0.02em;
+            text-decoration: none;
+        }
+
+        .auth-header-brand:hover { color: #FFFFFF; }
+
+        .auth-header-brand img {
+            width: 32px;
+            height: 32px;
+            border-radius: 8px;
+            display: block;
+        }
+
+        .auth-header-nav {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .auth-nav-ghost {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 36px;
+            padding: 0 15px;
+            border-radius: 8px;
+            border: 1px solid #1E293B;
+            background: rgba(15, 23, 42, 0.72);
+            color: #CBD5E1;
+            font-size: 0.875rem;
+            font-weight: 600;
+            text-decoration: none;
+            transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+
+        .auth-nav-ghost:hover {
+            background: #1E293B;
+            color: #FFFFFF;
+            border-color: #334155;
+        }
+
+        .app-site-footer {
+            width: 100%;
+            border-top: 1px solid var(--border-color);
+            background: rgba(11, 15, 25, 0.72);
+        }
+
+        .app-site-footer.app-workspace-footer {
+            margin-top: 2.75rem;
+            background: transparent;
+        }
+
+        .app-footer-inner {
+            max-width: 1040px;
+            margin: 0 auto;
+            padding: 20px 24px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            color: #94A3B8;
+            font-size: 0.84rem;
+        }
+
+        .app-site-footer.app-workspace-footer .app-footer-inner {
+            max-width: none;
+            padding: 20px 0 8px;
+        }
+
+        .app-footer-links {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 16px;
+        }
+
+        .app-footer-links a,
+        .app-footer-meta a {
+            color: #CBD5E1;
+            font-weight: 500;
+            text-decoration: none;
+        }
+
+        .app-footer-links a:hover,
+        .app-footer-meta a:hover {
+            color: #FFFFFF;
+            text-decoration: underline;
+        }
+
+        .app-footer-meta {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px;
         }
 
         .auth-card {
@@ -2805,7 +2936,21 @@
             }
 
             .auth-container {
+                padding: 0;
+            }
+
+            .auth-stage {
                 padding: 1.25rem 0.75rem;
+            }
+
+            .auth-header-inner {
+                padding: 14px 16px;
+            }
+
+            .app-footer-inner {
+                flex-direction: column;
+                align-items: flex-start;
+                padding: 18px 16px;
             }
 
             .auth-card {
@@ -3037,14 +3182,29 @@
     <!-- AUTHENTICATION VIEW (Clean Centered Tabs)                         -->
     <!-- ================================================================= -->
     <div id="auth-view-container" class="auth-container" style="display: none;">
+        <header class="auth-header">
+            <div class="auth-header-inner">
+                <a href="/" class="auth-header-brand">
+                    <img src="/logo.png" alt="FormFlow logo" width="32" height="32">
+                    <span>FormFlow</span>
+                </a>
+                <nav class="auth-header-nav" aria-label="Authentication navigation">
+                    <a href="/" class="auth-nav-ghost">Home</a>
+                    <a href="/app?mode=signin" class="auth-nav-ghost" onclick="switchAuthTab('signin'); return false;">Login</a>
+                    <a href="/app?mode=signup" class="btn btn-primary btn-sm" style="height: 36px; padding: 0 16px;" onclick="switchAuthTab('signup'); return false;">Sign Up</a>
+                </nav>
+            </div>
+        </header>
+
+        <div class="auth-stage">
         <div class="auth-card">
             <div style="text-align: center; margin-bottom: 1.85rem;">
-                <div style="display: inline-flex; align-items: center; gap: 0.65rem; margin-bottom: 0.5rem;">
+                <a href="/" style="display: inline-flex; align-items: center; gap: 0.65rem; margin-bottom: 0.5rem; text-decoration: none;">
                     <span class="brand-mark" aria-hidden="true">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#818CF8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="4" width="6" height="5" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/><path d="M9 6h6"/><path d="M6 9v6a3 3 0 0 0 3 3h6"/></svg>
                     </span>
                     <span style="font-size: 1.35rem; font-weight: 700; letter-spacing: -0.025em; color: var(--text-primary);">FormFlow</span>
-                </div>
+                </a>
                 <p style="color: var(--text-secondary); font-size: 0.85rem;">Dynamic Workflow Automation &amp; Digital Data Collection System</p>
             </div>
 
@@ -3124,6 +3284,22 @@
                 </p>
             </div>
         </div>
+        </div>
+
+        <footer class="app-site-footer">
+            <div class="app-footer-inner">
+                <div class="app-footer-links">
+                    <a href="/">Home</a>
+                    <a href="/privacy">Privacy Policy</a>
+                    <a href="/terms">Terms of Service</a>
+                    <a href="mailto:gssriram@gssriram.live">Contact</a>
+                </div>
+                <div class="app-footer-meta">
+                    <span>Support: <a href="mailto:gssriram@gssriram.live">gssriram@gssriram.live</a></span>
+                    <span>&copy; 2026 FormFlow by Sriram G S. All rights reserved.</span>
+                </div>
+            </div>
+        </footer>
     </div>
 
     <!-- ================================================================= -->
@@ -3856,6 +4032,21 @@
                 <!-- Populated dynamically with Chart.js charts -->
             </div>
         </section>
+
+        <footer class="app-site-footer app-workspace-footer">
+            <div class="app-footer-inner">
+                <div class="app-footer-links">
+                    <a href="/">Home</a>
+                    <a href="/privacy">Privacy Policy</a>
+                    <a href="/terms">Terms of Service</a>
+                    <a href="mailto:gssriram@gssriram.live">Contact</a>
+                </div>
+                <div class="app-footer-meta">
+                    <span>Support: <a href="mailto:gssriram@gssriram.live">gssriram@gssriram.live</a></span>
+                    <span>&copy; 2026 FormFlow by Sriram G S. All rights reserved.</span>
+                </div>
+            </div>
+        </footer>
 
     </main>
 
@@ -4778,6 +4969,8 @@
 
         async function checkAuthAndInitialize() {
             const urlParams = new URLSearchParams(window.location.search);
+            const requestedMode = (urlParams.get("mode") || "").toLowerCase();
+            const initialAuthMode = requestedMode === "signup" ? "signup" : "signin";
             const oauthError = urlParams.get("auth_error");
             if (oauthError) {
                 const cleanUrl = window.location.pathname + (urlParams.get("public") ? `?public=${encodeURIComponent(urlParams.get("public"))}` : "");
@@ -4799,7 +4992,7 @@
                     currentAuthToken = null;
                     currentUser = null;
                     localStorage.removeItem("auth_token");
-                    showAuthView("signin");
+                    showAuthView(initialAuthMode);
                     if (oauthError) {
                         const banner = document.getElementById("auth-form-error");
                         if (banner) {
@@ -4811,7 +5004,7 @@
                 }
             } catch (err) {
                 console.error("Auth check failed:", err);
-                showAuthView("signin");
+                showAuthView(initialAuthMode);
             }
         }
 

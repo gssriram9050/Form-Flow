@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import AsyncGenerator
 from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.core.config import settings
 from app.core.errors import AppAPIError, app_error_response
@@ -42,13 +42,13 @@ app = FastAPI(
 )
 
 
-async def _render_404_response(request: Request) -> Response:
-    """Return branded 404 HTML for web routes and clean JSON 404 for API endpoints."""
+async def _render_404_response(request: Request, force_html: bool = False) -> Response:
+    """Return branded 404 HTML for web/browser routes and clean JSON 404 for programmatic API requests."""
     path = request.url.path or "/"
-    if path == "/api" or path.startswith("/api/") or path.startswith("/api/v1/"):
+    if not force_html and (path == "/api" or path.startswith("/api/") or path.startswith("/api/v1/")):
         return JSONResponse(status_code=404, content={"detail": "Not Found"})
     resp = await _fetch_static_asset(request, "/404.html")
-    if resp.status_code == 200 and resp.body:
+    if resp.body and b"<html" in resp.body[:300].lower():
         headers = {
             k: v
             for k, v in resp.headers.items()
@@ -64,6 +64,20 @@ async def _render_404_response(request: Request) -> Response:
         content="<!doctype html><html><body><h1>404 &mdash; This page doesn&rsquo;t exist</h1><p><a href='/'>Back to Home</a></p></body></html>",
         status_code=404,
     )
+
+
+def _is_direct_browser_document_request(req_headers: dict[str, str]) -> bool:
+    """Return True when a GET/HEAD request originates from a browser document tab."""
+    sec_fetch_dest = req_headers.get("sec-fetch-dest", "").strip().lower()
+    if sec_fetch_dest == "document":
+        return True
+    accept = req_headers.get("accept", "").lower()
+    if "text/html" in accept:
+        json_idx = accept.find("application/json")
+        html_idx = accept.find("text/html")
+        if json_idx == -1 or html_idx < json_idx:
+            return True
+    return False
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -191,6 +205,57 @@ class SecurityAndCORSMiddleware:
                 message["headers"] = headers_list
             await send(message)
 
+        normalized_path = path.rstrip("/") or "/"
+        query_bytes = scope.get("query_string") or b""
+
+        # Safe fallback when Google OAuth callback is visited manually with zero query params
+        if (
+            method in ("GET", "HEAD")
+            and normalized_path
+            in (
+                "/api/auth/google/callback",
+                "/api/v1/auth/google/callback",
+                "/auth/google/callback",
+            )
+            and not query_bytes
+        ):
+            redirect_resp = RedirectResponse(url="/", status_code=302)
+            await redirect_resp(scope, receive, send_with_security_headers)
+            return
+
+        # Return branded 404 HTML instead of raw JSON on direct browser tab visits to API routes
+        is_oauth_route = normalized_path in (
+            "/api/auth/google",
+            "/api/v1/auth/google",
+            "/auth/google",
+            "/api/auth/google/callback",
+            "/api/v1/auth/google/callback",
+            "/auth/google/callback",
+        )
+        is_signed_download = (
+            normalized_path in ("/api/v1/download", "/api/download", "/download")
+            and b"token=" in query_bytes
+        )
+        is_api_route = (
+            normalized_path == "/api"
+            or normalized_path.startswith("/api/")
+            or normalized_path == "/health"
+            or normalized_path.startswith("/health/")
+            or normalized_path == "/files"
+            or normalized_path.startswith("/files/")
+            or normalized_path == "/download"
+        )
+        if (
+            method in ("GET", "HEAD")
+            and is_api_route
+            and not is_oauth_route
+            and not is_signed_download
+            and _is_direct_browser_document_request(req_headers)
+        ):
+            resp_404 = await _render_404_response(Request(scope, receive), force_html=True)
+            await resp_404(scope, receive, send_with_security_headers)
+            return
+
         await self.app(scope, receive, send_with_security_headers)
 
 
@@ -294,15 +359,23 @@ async def serve_public_home(request: Request) -> Response:
 
 
 @app.get("/privacy", include_in_schema=False)
-@app.get("/privacy/", include_in_schema=False)
 async def serve_privacy_policy(request: Request) -> Response:
     return await _fetch_static_asset(request, "/privacy.html")
 
 
+@app.get("/privacy/", include_in_schema=False)
+async def redirect_privacy_trailing_slash() -> RedirectResponse:
+    return RedirectResponse(url="/privacy", status_code=301)
+
+
 @app.get("/terms", include_in_schema=False)
-@app.get("/terms/", include_in_schema=False)
 async def serve_terms_of_service(request: Request) -> Response:
     return await _fetch_static_asset(request, "/terms.html")
+
+
+@app.get("/terms/", include_in_schema=False)
+async def redirect_terms_trailing_slash() -> RedirectResponse:
+    return RedirectResponse(url="/terms", status_code=301)
 
 
 @app.get("/logo.png", include_in_schema=False)
@@ -311,22 +384,32 @@ async def serve_logo_png(request: Request) -> Response:
 
 
 @app.get("/login", include_in_schema=False)
-@app.get("/login/", include_in_schema=False)
 async def serve_login_page(request: Request) -> Response:
     return await _fetch_static_asset(request, "/")
 
 
+@app.get("/login/", include_in_schema=False)
+async def redirect_login_trailing_slash(request: Request) -> RedirectResponse:
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return RedirectResponse(url=f"/login{qs}", status_code=301)
+
+
 @app.get("/app", include_in_schema=False)
-@app.get("/app/", include_in_schema=False)
 async def serve_app_root(request: Request) -> Response:
     return await _fetch_static_asset(request, "/")
+
+
+@app.get("/app/", include_in_schema=False)
+async def redirect_app_trailing_slash(request: Request) -> RedirectResponse:
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return RedirectResponse(url=f"/app{qs}", status_code=301)
 
 
 @app.get("/app/{asset_path:path}", include_in_schema=False)
 async def serve_app_asset(asset_path: str, request: Request) -> Response:
     resp = await _fetch_static_asset(request, f"/{asset_path}")
     if resp.status_code == 404:
-        return await _render_404_response(request)
+        return await _render_404_response(request, force_html=True)
     return resp
 
 
@@ -337,14 +420,20 @@ async def serve_app_asset(asset_path: str, request: Request) -> Response:
 @app.get("/openapi.json", include_in_schema=False)
 @app.get("/dev", include_in_schema=False)
 @app.get("/dev/{subpath:path}", include_in_schema=False)
+@app.get("/home", include_in_schema=False)
+@app.get("/home.html", include_in_schema=False)
+@app.get("/index", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+@app.get("/404", include_in_schema=False)
+@app.get("/404.html", include_in_schema=False)
 async def restrict_internal_routes(request: Request) -> Response:
-    return await _render_404_response(request)
+    return await _render_404_response(request, force_html=True)
 
 
 @app.get("/favicon.ico", include_in_schema=False)
 async def serve_favicon(request: Request) -> Response:
-    """Serve the FormFlow SVG logo for browser favicon requests."""
-    resp = await _fetch_static_asset(request, "/logo.svg")
+    """Serve the official FormFlow PNG logo for /favicon.ico requests."""
+    resp = await _fetch_static_asset(request, "/logo.png")
     if resp.status_code == 200:
         return resp
     return Response(status_code=204)

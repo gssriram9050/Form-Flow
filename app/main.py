@@ -6,6 +6,7 @@ mounts API routers, and defines the root welcoming endpoint.
 """
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import AsyncGenerator
 from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
@@ -1101,6 +1102,22 @@ app.add_middleware(SecurityAndCORSMiddleware)
 app.add_middleware(WorkerEnvMiddleware)
 
 
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+
+def _guess_static_media_type(clean_path: str) -> str:
+    lower = clean_path.lower()
+    if lower == "/" or lower.endswith(".html"):
+        return "text/html; charset=utf-8"
+    if lower.endswith(".png"):
+        return "image/png"
+    if lower.endswith(".svg"):
+        return "image/svg+xml"
+    if lower.endswith(".ico"):
+        return "image/x-icon"
+    return "application/octet-stream"
+
+
 async def _fetch_static_asset(request: Request, asset_path: str) -> Response:
     clean_path = "/" if asset_path in ("", "/", "/index.html") else (
         asset_path if asset_path.startswith("/") else f"/{asset_path}"
@@ -1108,14 +1125,31 @@ async def _fetch_static_asset(request: Request, asset_path: str) -> Response:
     env = request.scope.get("env")
     assets = getattr(env, "ASSETS", None) if env is not None else None
     if assets is None:
-        return Response(content="Static assets binding unavailable.", status_code=503)
+        rel_name = "index.html" if clean_path == "/" else clean_path.lstrip("/")
+        try:
+            candidate = (_FRONTEND_DIR / rel_name).resolve()
+            frontend_root = _FRONTEND_DIR.resolve()
+            if frontend_root not in candidate.parents and candidate != frontend_root:
+                return Response(content="Not found.", status_code=404)
+            if not candidate.is_file():
+                return Response(content="Not found.", status_code=404)
+            return Response(
+                content=candidate.read_bytes(),
+                status_code=200,
+                media_type=_guess_static_media_type(clean_path),
+            )
+        except Exception:
+            return Response(content="Static assets binding unavailable.", status_code=503)
 
     resp = await assets.fetch(f"https://assets.local{clean_path}")
-    if resp.status in (301, 302, 307, 308):
+    for _ in range(3):
+        if resp.status not in (301, 302, 307, 308):
+            break
         loc = resp.headers.get("location")
-        if loc:
-            next_url = loc if str(loc).startswith("http") else f"https://assets.local{loc}"
-            resp = await assets.fetch(next_url)
+        if not loc:
+            break
+        next_url = str(loc) if str(loc).startswith("http") else f"https://assets.local{loc}"
+        resp = await assets.fetch(next_url)
 
     arr_buf = await resp.arrayBuffer()
     if isinstance(arr_buf, (bytes, bytearray)):
@@ -1129,14 +1163,37 @@ async def _fetch_static_asset(request: Request, asset_path: str) -> Response:
 
     content_type = resp.headers.get("content-type")
     if not content_type:
-        if clean_path == "/" or clean_path.endswith(".html"):
-            content_type = "text/html; charset=utf-8"
-        elif clean_path.endswith(".svg"):
-            content_type = "image/svg+xml"
-        else:
-            content_type = "application/octet-stream"
+        content_type = _guess_static_media_type(clean_path)
 
     return Response(content=body, status_code=int(resp.status), media_type=content_type)
+
+
+@app.get("/", include_in_schema=False)
+async def serve_public_home(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/home.html")
+
+
+@app.get("/privacy", include_in_schema=False)
+@app.get("/privacy/", include_in_schema=False)
+async def serve_privacy_policy(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/privacy.html")
+
+
+@app.get("/terms", include_in_schema=False)
+@app.get("/terms/", include_in_schema=False)
+async def serve_terms_of_service(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/terms.html")
+
+
+@app.get("/logo.png", include_in_schema=False)
+async def serve_logo_png(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/logo.png")
+
+
+@app.get("/login", include_in_schema=False)
+@app.get("/login/", include_in_schema=False)
+async def serve_login_page(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/")
 
 
 @app.get("/app", include_in_schema=False)
@@ -1180,7 +1237,7 @@ app.include_router(api_router, prefix="", include_in_schema=False)
 
 
 
-@app.get("/", tags=["Root"])
+@app.get("/api/info", tags=["Root"])
 def root_status():
     """
     Root status endpoint providing welcome metadata and fast navigation links.

@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privacy Policy — FormFlow</title>
+    <link rel="icon" type="image/png" href="/logo.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background-color: #080A0F;
+            background-image:
+                radial-gradient(ellipse 75% 42% at 50% -10%, rgba(99, 102, 241, 0.09), transparent 70%),
+                radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 1px);
+            background-size: 100% 100%, 24px 24px;
+            color: #F8FAFC;
+            font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            -webkit-font-smoothing: antialiased;
+        }
+        a { color: #818CF8; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .site-header {
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(15, 19, 28, 0.85);
+            backdrop-filter: blur(12px);
+        }
+        .header-inner {
+            max-width: 1040px;
+            margin: 0 auto;
+            padding: 14px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+        }
+        .brand-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            color: #F8FAFC;
+            font-size: 1.05rem;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            text-decoration: none;
+        }
+        .brand-link:hover { text-decoration: none; opacity: 0.92; }
+        .brand-link img { border-radius: 7px; display: block; }
+        .btn-signin {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 9px 18px;
+            border-radius: 8px;
+            background: #4F46E5;
+            color: #FFFFFF;
+            font-size: 0.88rem;
+            font-weight: 600;
+            border: 1px solid rgba(129, 140, 248, 0.35);
+            text-decoration: none;
+        }
+        .btn-signin:hover { background: #6366F1; text-decoration: none; }
+        main {
+            flex: 1;
+            max-width: 820px;
+            width: 100%;
+            margin: 0 auto;
+            padding: 44px 24px 64px;
+        }
+        .doc-card {
+            background: #0F131C;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 14px;
+            padding: 32px;
+        }
+        .doc-meta {
+            font-family: 'JetBrains Mono', ui-monospace, monospace;
+            font-size: 0.78rem;
+            color: #38BDF8;
+            margin-bottom: 10px;
+        }
+        h1 {
+            font-size: 1.9rem;
+            font-weight: 800;
+            letter-spacing: -0.025em;
+            margin-bottom: 10px;
+            color: #F8FAFC;
+        }
+        .lead {
+            font-size: 0.94rem;
+            color: #94A3B8;
+            line-height: 1.65;
+            padding-bottom: 22px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            margin-bottom: 24px;
+        }
+        section { margin-bottom: 22px; }
+        section:last-child { margin-bottom: 0; }
+        h2 {
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: #F8FAFC;
+            margin-bottom: 8px;
+        }
+        p {
+            font-size: 0.91rem;
+            color: #CBD5E1;
+            line-height: 1.68;
+        }
+        .site-footer {
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            background: rgba(15, 19, 28, 0.65);
+        }
+        .footer-inner {
+            max-width: 1040px;
+            margin: 0 auto;
+            padding: 20px 24px;
+            font-size: 0.82rem;
+            color: #94A3B8;
+            text-align: center;
+            line-height: 1.6;
+        }
+        @media (max-width: 640px) {
+            main { padding: 28px 16px 44px; }
+            .doc-card { padding: 22px 18px; }
+        }
+    </style>
+</head>
+<body>
+    <header class="site-header">
+        <div class="header-inner">
+            <a href="/" class="brand-link">
+                <img src="/logo.png" alt="FormFlow Logo" width="28" height="28">
+                <span>FormFlow</span>
+            </a>
+            <a href="/app" class="btn-signin">Sign In</a>
+        </div>
+    </header>
+
+    <main>
+        <article class="doc-card">
+            <div class="doc-meta">Last updated: December 2026</div>
+            <h1>Privacy Policy</h1>
+            <p class="lead">
+                This Privacy Policy explains what information FormFlow collects, how it is used and protected, and how you can manage or request deletion of your data.
+            </p>
+
+            <section>
+                <h2>1. Information We Collect</h2>
+                <p>
+                    When you create an account or sign in via Google OAuth or Email + OTP, FormFlow collects your account profile details (name, email address, authentication provider identifier, and profile picture URL or uploaded avatar image). When you use FormFlow, we also store the form structures, conditional rules, version snapshots, file uploads (on <code>file_upload</code> fields), and form responses submitted through your public form links. FormFlow uses strictly necessary security cookies (<code>ff_session</code> and temporary <code>ff_oauth</code>) for session authentication and OAuth verification, with no advertising or third-party behavioral tracking cookies.
+                </p>
+            </section>
+
+            <section>
+                <h2>2. How We Use Information</h2>
+                <p>
+                    We use collected information strictly to authenticate your account, deliver transactional verification and security alert emails (such as signup OTP codes, password reset codes, new sign-in notices, and password-change alerts), operate form creation and submission workflows, enforce rate limits, and maintain platform security. Personal data and Google user data are never sold, rented, or shared with advertisers or data brokers.
+                </p>
+            </section>
+
+            <section>
+                <h2>3. Data Storage &amp; Security</h2>
+                <p>
+                    All traffic between your browser and FormFlow is protected by HTTPS/TLS in transit and strict response security headers. Data at rest is stored in encrypted storage on Cloudflare. For accounts registered with a password, passwords are protected with one-way cryptographic <code>PBKDF2-HMAC-SHA256</code> hashing (100,000 iterations with random per-user salts). Account verification and password-reset OTP codes are stored as SHA-256 hashes with 10-minute expiration, session tokens and Google OAuth PKCE <code>S256</code> state tokens are cryptographically signed and time-limited, and form access is restricted by row-level owner authorization checks.
+                </p>
+            </section>
+
+            <section>
+                <h2>4. Infrastructure Providers</h2>
+                <p>
+                    <strong>Cloudflare</strong> serves as our sole cloud hosting, Workers runtime, database (Cloudflare D1), and file/avatar object storage (Cloudflare Workers KV) provider. We also connect to <strong>Google OAuth 2.0</strong> (when you choose to sign in with Google) and <strong>Resend</strong> (our active transactional email delivery provider for verification codes and security alerts).
+                </p>
+            </section>
+
+            <section>
+                <h2>5. Data Retention &amp; Deletion</h2>
+                <p>
+                    Creators can archive forms, manage response retention/archival settings, bulk-delete submissions, and remove uploaded profile photos inside FormFlow at any time. You can also request complete deletion of your account and associated form data anytime by emailing <a href="mailto:gssriram9050@gmail.com">gssriram9050@gmail.com</a>.
+                </p>
+            </section>
+        </article>
+    </main>
+
+    <footer class="site-footer">
+        <div class="footer-inner">
+            &copy; 2026 FormFlow &middot; By using FormFlow, you agree to our <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a> &middot; <a href="mailto:gssriram9050@gmail.com">gssriram9050@gmail.com</a>.
+        </div>
+    </footer>
+</body>
+</html>

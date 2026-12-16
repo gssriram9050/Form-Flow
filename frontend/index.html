@@ -2116,6 +2116,24 @@
             background: var(--bg-card-hover);
         }
 
+        .auth-consent-note {
+            margin-top: 0.9rem;
+            text-align: center;
+            font-size: 0.76rem;
+            color: var(--text-muted);
+            line-height: 1.5;
+        }
+
+        .auth-consent-note a {
+            color: var(--accent);
+            text-decoration: none;
+            font-weight: 500;
+        }
+
+        .auth-consent-note a:hover {
+            text-decoration: underline;
+        }
+
         .auth-link-btn {
             background: none;
             border: none;
@@ -3101,6 +3119,9 @@
                     </svg>
                     Continue with Google
                 </a>
+                <p class="auth-consent-note">
+                    By continuing, you agree to FormFlow&rsquo;s <a href="/terms">Terms of Service</a> and <a href="/privacy">Privacy Policy</a>.
+                </p>
             </div>
         </div>
     </div>

@@ -4745,6 +4745,17 @@
             if (status === 500 && !data._htmlError) {
                 return `Server error (HTTP 500)${endpoint ? " at " + endpoint : ""} (${formatErrorTimestamp()}). Your last action may not have been saved\u2014please try again shortly.`;
             }
+            if (isTransientServerWakeStatus(status) && !data._htmlError) {
+                const epPart = endpoint ? ` at ${endpoint}` : "";
+                const ts = formatErrorTimestamp();
+                if (msg && msg !== fallback) {
+                    return `${msg} (HTTP ${status}${epPart}, ${ts})`;
+                }
+                return `Backend is waking up or unavailable (HTTP ${status}${epPart}, ${ts}). Please wait a moment and try again.`;
+            }
+            if (status && status >= 500 && !data._htmlError && typeof msg === "string" && !new RegExp(`\\bHTTP\\s*${status}\\b`).test(msg)) {
+                return `${msg} (HTTP ${status}${endpoint ? " at " + endpoint : ""}, ${formatErrorTimestamp()})`;
+            }
             return msg;
         }
 

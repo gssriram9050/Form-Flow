@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
 
+from app.core.config import settings
 from app.db.postgres import (
     PostgresDatabase,
     field_from_row,
@@ -1350,7 +1351,7 @@ async def generate_shareable_link(
         version_id=version.id,
         version_number=version.version_number,
         shareable_slug=version.shareable_slug,
-        public_url=f"/public/{version.shareable_slug}",
+        public_url=f"{settings.APP_FRONTEND_URL}?public={version.shareable_slug}",
     )
 
 

@@ -125,7 +125,12 @@ class Settings:
     @property
     def APP_FRONTEND_URL(self) -> str:
         val = (get_env_var("APP_FRONTEND_URL", "") or "").strip().rstrip("/")
-        return val or f"{self.APP_BASE_URL}/app"
+        if not val:
+            return f"{self.APP_BASE_URL}/app"
+        parsed = urlsplit(val)
+        if parsed.scheme and parsed.netloc and (not parsed.path or parsed.path == "/"):
+            return f"{parsed.scheme}://{parsed.netloc}/app"
+        return val
 
     @property
     def APP_FRONTEND_ORIGIN(self) -> str:

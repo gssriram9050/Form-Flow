@@ -4435,7 +4435,13 @@
     <!-- ================================================================= -->
     <script>
         const BACKEND_ORIGIN = ((window.FORMFLOW_CONFIG && window.FORMFLOW_CONFIG.API_ORIGIN) || "").trim().replace(/\/+$/, "");
+        const FRONTEND_ORIGIN = (((window.FORMFLOW_CONFIG && window.FORMFLOW_CONFIG.FRONTEND_ORIGIN) || (typeof window !== "undefined" ? window.location.origin : "")) || "").trim().replace(/\/+$/, "");
         const API_BASE = `${BACKEND_ORIGIN}/api/v1`;
+
+        function buildShareablePublicUrl(slug) {
+            const origin = FRONTEND_ORIGIN || (typeof window !== "undefined" ? window.location.origin : "");
+            return `${origin}/app?public=${encodeURIComponent(slug)}`;
+        }
 
         function apiUrl(path) {
             if (!path) return BACKEND_ORIGIN;
@@ -5072,7 +5078,9 @@
                 window.history.replaceState({}, "", cleanUrl);
             }
 
+            let oauthAttempted = false;
             if (oauthCode) {
+                oauthAttempted = true;
                 try {
                     const exRes = await fetch(apiUrl("/api/auth/google/exchange"), {
                         method: "POST",
@@ -5083,7 +5091,7 @@
                     const exData = await exRes.json().catch(() => ({}));
                     if (exRes.ok && exData && exData.access_token) {
                         currentAuthToken = exData.access_token;
-                        localStorage.setItem("auth_token", currentAuthToken);
+                        try { localStorage.setItem("auth_token", currentAuthToken); } catch (_) {}
                         if (exData.user) {
                             currentUser = exData.user;
                             setColdStartBanner(false);
@@ -5092,6 +5100,8 @@
                             await loadForms();
                             return;
                         }
+                    } else if (exRes.ok && !exData.access_token) {
+                        // Fall through to /api/auth/me cookie check below
                     } else if (!oauthError) {
                         oauthError = extractApiError(exData, "Google sign-in could not be completed. Please try again.");
                     }
@@ -5118,8 +5128,11 @@
                     setColdStartBanner(false);
                     currentAuthToken = null;
                     currentUser = null;
-                    localStorage.removeItem("auth_token");
+                    try { localStorage.removeItem("auth_token"); } catch (_) {}
                     showAuthView(initialAuthMode);
+                    if (oauthAttempted && !oauthError) {
+                        oauthError = "Google sign-in succeeded, but your browser blocked the session cookie or local storage. Allow third-party cookies (or disable Brave Shields / strict tracking protection) and sign in again.";
+                    }
                     if (oauthError) {
                         const banner = document.getElementById("auth-form-error");
                         if (banner) {
@@ -5749,7 +5762,7 @@
                 const headers = {};
                 if (currentAuthToken) headers["Authorization"] = `Bearer ${currentAuthToken}`;
 
-                const res = await fetch(`${API_BASE}/forms`, { headers });
+                const res = await fetch(`${API_BASE}/forms`, { credentials: "include", headers });
                 if (res.ok) {
                     allForms = await res.json();
                     updateMetrics();
@@ -6100,6 +6113,7 @@
 
                 const res = await fetch(`${API_BASE}/forms`, {
                     method: "POST",
+                    credentials: "include",
                     headers,
                     body: JSON.stringify({ title, description: desc || null })
                 });
@@ -6128,6 +6142,7 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${formId}/archive`, {
                     method: "PATCH",
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 const data = await res.json();
@@ -6149,6 +6164,7 @@
         async function openBuilder(formId) {
             try {
                 const res = await fetch(`${API_BASE}/forms/${formId}`, {
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 if (!res.ok) {
@@ -6201,7 +6217,7 @@
             const shareCard = document.getElementById("builder-share-card");
             if (isPublished && currentActiveForm.shareable_slug) {
                 shareCard.style.display = "block";
-                const publicUrl = `${window.location.origin}/app?public=${currentActiveForm.shareable_slug}`;
+                const publicUrl = buildShareablePublicUrl(currentActiveForm.shareable_slug);
                 document.getElementById("builder-share-url-input").value = publicUrl;
             } else {
                 shareCard.style.display = "none";
@@ -6217,6 +6233,7 @@
             const subCountEl = document.getElementById("side-submissions-count");
             if (subCountEl) {
                 fetch(`${API_BASE}/forms/${currentActiveForm.id}/submissions`, {
+                    credentials: "include",
                     headers: currentAuthToken ? { "Authorization": `Bearer ${currentAuthToken}` } : {}
                 }).then(r => r.ok ? r.json() : null).then(data => {
                     if (data && subCountEl) subCountEl.textContent = data.total_submissions || 0;
@@ -6487,6 +6504,7 @@
                 if (editId) {
                     const res = await fetch(`${API_BASE}/rules/${editId}`, {
                         method: "PUT",
+                        credentials: "include",
                         headers: authHeaders({ "Content-Type": "application/json" }),
                         body: JSON.stringify(payload)
                     });
@@ -6496,6 +6514,7 @@
                 } else {
                     const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/rules`, {
                         method: "POST",
+                        credentials: "include",
                         headers: authHeaders({ "Content-Type": "application/json" }),
                         body: JSON.stringify(payload)
                     });
@@ -6524,6 +6543,7 @@
             try {
                 const res = await fetch(`${API_BASE}/rules/${ruleId}`, {
                     method: "DELETE",
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 const data = await res.json();
@@ -6553,6 +6573,7 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}`, {
                     method: "PUT",
+                    credentials: "include",
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ title, description: desc || null })
                 });
@@ -6725,6 +6746,7 @@
                 if (editId) {
                     const res = await fetch(`${API_BASE}/fields/${editId}`, {
                         method: "PUT",
+                        credentials: "include",
                         headers: authHeaders({ "Content-Type": "application/json" }),
                         body: JSON.stringify(payload)
                     });
@@ -6734,6 +6756,7 @@
                 } else {
                     const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/fields`, {
                         method: "POST",
+                        credentials: "include",
                         headers: authHeaders({ "Content-Type": "application/json" }),
                         body: JSON.stringify(payload)
                     });
@@ -6762,6 +6785,7 @@
             try {
                 const res = await fetch(`${API_BASE}/fields/${fieldId}`, {
                     method: "DELETE",
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 const data = await res.json();
@@ -6827,6 +6851,7 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/reorder-fields`, {
                     method: "PATCH",
+                    credentials: "include",
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ field_ids: orderedIds })
                 });
@@ -6856,6 +6881,7 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/publish`, {
                     method: "POST",
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 const data = await res.json();
@@ -6878,6 +6904,7 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/new-draft`, {
                     method: "POST",
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 const data = await res.json();
@@ -6899,6 +6926,7 @@
         async function openVersionHistoryPageForForm(formId) {
             try {
                 const res = await fetch(`${API_BASE}/forms/${formId}/versions`, {
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 if (!res.ok) throw new Error("Could not fetch version history");
@@ -6947,6 +6975,7 @@
         async function openSnapshotDetailsModal(formId, versionId) {
             try {
                 const res = await fetch(`${API_BASE}/forms/${formId}/versions/${versionId}`, {
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 const data = await res.json();
@@ -7052,7 +7081,7 @@
 
                 const qs = params.toString();
                 const url = `${API_BASE}/forms/${analyticsActiveFormId}/analytics${qs ? '?' + qs : ''}`;
-                const res = await fetch(url, { headers });
+                const res = await fetch(url, { credentials: "include", headers });
                 if (!res.ok) {
                     const err = await res.json().catch(() => ({}));
                     throw new Error(err.detail || "Failed to load form analytics");
@@ -7335,7 +7364,7 @@
                     params.set("field_value", fieldAnswerVal);
                 }
 
-                const res = await fetch(`${API_BASE}/forms/${formId}/responses?${params.toString()}`, { headers });
+                const res = await fetch(`${API_BASE}/forms/${formId}/responses?${params.toString()}`, { credentials: "include", headers });
                 if (!res.ok) {
                     const err = await res.json().catch(() => ({}));
                     throw new Error(err.detail || "Failed to load form responses");
@@ -7616,6 +7645,7 @@
                 }
                 const queryStr = params.toString() ? `?${params.toString()}` : "";
                 const res = await fetch(`${API_BASE}/forms/${currentSubsFormId}/export/${ext}${queryStr}`, {
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 if (!res.ok) {
@@ -7650,7 +7680,7 @@
             openModal("modal-response-detail");
 
             try {
-                const res = await fetch(`${API_BASE}/responses/${subId}`, { headers: authHeaders() });
+                const res = await fetch(`${API_BASE}/responses/${subId}`, { credentials: "include", headers: authHeaders() });
                 if (!res.ok) {
                     const err = await res.json().catch(() => ({}));
                     throw new Error(err.detail || "Failed to load response details");
@@ -7762,6 +7792,7 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentSubsFormId}/responses/bulk-delete`, {
                     method: "POST",
+                    credentials: "include",
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ response_ids: Array.from(selectedResponseIds) })
                 });
@@ -7793,6 +7824,7 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentSubsFormId}/retention`, {
                     method: "PATCH",
+                    credentials: "include",
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ retention_days: daysVal })
                 });
@@ -7815,6 +7847,7 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentSubsFormId}/retention/apply`, {
                     method: "POST",
+                    credentials: "include",
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ retention_days: daysVal })
                 });
@@ -7844,7 +7877,7 @@
             if (form.shareable_slug) {
                 genSec.style.display = "none";
                 urlSec.style.display = "flex";
-                const publicUrl = `${window.location.origin}/app?public=${form.shareable_slug}`;
+                const publicUrl = buildShareablePublicUrl(form.shareable_slug);
                 document.getElementById("share-modal-url-input").value = publicUrl;
             } else {
                 genSec.style.display = "block";
@@ -7859,12 +7892,13 @@
             try {
                 const res = await fetch(`${API_BASE}/forms/${shareTargetFormId}/generate-link`, {
                     method: "POST",
+                    credentials: "include",
                     headers: authHeaders()
                 });
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.detail || "Failed to generate link");
 
-                const publicUrl = `${window.location.origin}/app?public=${data.shareable_slug}`;
+                const publicUrl = buildShareablePublicUrl(data.shareable_slug);
                 document.getElementById("share-generate-section").style.display = "none";
                 const urlSec = document.getElementById("share-url-section");
                 urlSec.style.display = "flex";
@@ -8689,6 +8723,7 @@
             try {
                 const xhr = new XMLHttpRequest();
                 xhr.open("POST", `${API_BASE}/upload`, true);
+                xhr.withCredentials = true;
 
                 xhr.upload.onprogress = function(e) {
                     if (e.lengthComputable) {

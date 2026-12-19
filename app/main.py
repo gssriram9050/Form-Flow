@@ -9,7 +9,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -238,7 +238,7 @@ class SecurityAndCORSMiddleware:
             )
             and not query_bytes
         ):
-            redirect_resp = RedirectResponse(url=settings.APP_FRONTEND_ORIGIN or "/", status_code=302)
+            redirect_resp = RedirectResponse(url=settings.APP_FRONTEND_URL or "/app", status_code=302)
             await redirect_resp(scope, receive, send_with_security_headers)
             return
 
@@ -278,7 +278,30 @@ class SecurityAndCORSMiddleware:
             await resp_404(scope, receive, send_with_security_headers)
             return
 
-        await self.app(scope, receive, send_with_security_headers)
+        response_started = False
+
+        async def guarded_send(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send_with_security_headers(message)
+
+        try:
+            await self.app(scope, receive, guarded_send)
+        except Exception:
+            logger.exception("Unhandled exception while serving %s %s", method, path)
+            if response_started:
+                raise
+            err_resp = JSONResponse(
+                status_code=500,
+                content={
+                    "ok": False,
+                    "code": "internal_server_error",
+                    "message": "Internal server error.",
+                    "retry_after": None,
+                },
+            )
+            await err_resp(scope, receive, send_with_security_headers)
 
 
 app.add_middleware(SecurityAndCORSMiddleware)
@@ -322,8 +345,28 @@ async def _fetch_static_asset(request: Request, asset_path: str) -> Response:
         return Response(content="Static assets unavailable.", status_code=503)
 
 
+def _should_redirect_to_external_frontend(request: Request) -> bool:
+    """Return True when the configured frontend lives on a different origin (e.g., Cloudflare -> Render)."""
+    fe_origin = settings.APP_FRONTEND_ORIGIN
+    if not fe_origin:
+        return False
+    fe_netloc = urlsplit(fe_origin).netloc.lower()
+    req_host = (request.headers.get("host") or request.url.netloc or "").lower()
+    if req_host and fe_netloc:
+        return fe_netloc != req_host
+    return urlsplit(settings.APP_BASE_URL).netloc.lower() != fe_netloc
+
+
+def _external_frontend_url(target_path: str, request: Request) -> str:
+    base = (settings.APP_FRONTEND_ORIGIN or "").rstrip("/")
+    qs = f"?{request.url.query}" if request.url.query else ""
+    return f"{base}{target_path}{qs}"
+
+
 @app.get("/", include_in_schema=False)
 async def serve_public_home(request: Request) -> Response:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/", request), status_code=302)
     return await _fetch_static_asset(request, "/index.html")
 
 
@@ -334,21 +377,29 @@ async def serve_config_js(request: Request) -> Response:
 
 @app.get("/privacy", include_in_schema=False)
 async def serve_privacy_policy(request: Request) -> Response:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/privacy", request), status_code=302)
     return await _fetch_static_asset(request, "/privacy.html")
 
 
 @app.get("/privacy/", include_in_schema=False)
-async def redirect_privacy_trailing_slash() -> RedirectResponse:
+async def redirect_privacy_trailing_slash(request: Request) -> RedirectResponse:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/privacy", request), status_code=302)
     return RedirectResponse(url="/privacy", status_code=301)
 
 
 @app.get("/terms", include_in_schema=False)
 async def serve_terms_of_service(request: Request) -> Response:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/terms", request), status_code=302)
     return await _fetch_static_asset(request, "/terms.html")
 
 
 @app.get("/terms/", include_in_schema=False)
-async def redirect_terms_trailing_slash() -> RedirectResponse:
+async def redirect_terms_trailing_slash(request: Request) -> RedirectResponse:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/terms", request), status_code=302)
     return RedirectResponse(url="/terms", status_code=301)
 
 
@@ -364,28 +415,38 @@ async def serve_logo_svg(request: Request) -> Response:
 
 @app.get("/login", include_in_schema=False)
 async def serve_login_page(request: Request) -> Response:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/app", request), status_code=302)
     return await _fetch_static_asset(request, "/app.html")
 
 
 @app.get("/login/", include_in_schema=False)
 async def redirect_login_trailing_slash(request: Request) -> RedirectResponse:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/app", request), status_code=302)
     qs = f"?{request.url.query}" if request.url.query else ""
     return RedirectResponse(url=f"/login{qs}", status_code=301)
 
 
 @app.get("/app", include_in_schema=False)
 async def serve_app_root(request: Request) -> Response:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/app", request), status_code=302)
     return await _fetch_static_asset(request, "/app.html")
 
 
 @app.get("/app/", include_in_schema=False)
 async def redirect_app_trailing_slash(request: Request) -> RedirectResponse:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/app", request), status_code=302)
     qs = f"?{request.url.query}" if request.url.query else ""
     return RedirectResponse(url=f"/app{qs}", status_code=301)
 
 
 @app.get("/app/{asset_path:path}", include_in_schema=False)
 async def serve_app_asset(asset_path: str, request: Request) -> Response:
+    if _should_redirect_to_external_frontend(request):
+        return RedirectResponse(url=_external_frontend_url("/app", request), status_code=302)
     resp = await _fetch_static_asset(request, f"/{asset_path}")
     if resp.status_code == 404:
         return await _render_404_response(request, force_html=True)
@@ -421,7 +482,7 @@ async def serve_favicon(request: Request) -> Response:
 
 @app.get("/public/{slug}", include_in_schema=False)
 async def serve_public_form_page(slug: str, request: Request):
-    """Serve the public form page for direct clean URLs, or JSON schema if requested by API clients."""
+    """Serve JSON schema for API clients, or redirect browser hits to Cloudflare /app?public={slug}."""
     accept = request.headers.get("accept", "")
     if "text/html" not in accept and "application/json" in accept:
         from app.services.form_service import form_service
@@ -431,6 +492,9 @@ async def serve_public_form_page(slug: str, request: Request):
             raise HTTPException(status_code=503, detail="Database connection pool is unavailable.")
         return await form_service.get_public_form_by_slug(PostgresDatabase(pool), slug)
 
+    if _should_redirect_to_external_frontend(request):
+        target = f"{settings.APP_FRONTEND_URL}?public={quote(slug)}"
+        return RedirectResponse(url=target, status_code=302)
     return await _fetch_static_asset(request, "/app.html")
 
 

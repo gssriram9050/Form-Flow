@@ -187,7 +187,8 @@ class Settings:
 
     @property
     def RESEND_FROM_EMAIL(self) -> str:
-        return (get_env_var("RESEND_FROM_EMAIL", "FormFlow <no-reply@gssriram.live>") or "").strip()
+        raw = get_env_var("RESEND_FROM_EMAIL", "FormFlow <no-reply@gssriram.live>") or ""
+        return raw.replace("\r", "").replace("\n", "").strip()
 
     @property
     def RESEND_API_URL(self) -> str:

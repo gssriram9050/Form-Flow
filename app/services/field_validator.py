@@ -48,7 +48,7 @@ def validate_field_value(
 
     # 3.1 Text / Textarea
     if ftype in ("text", "textarea"):
-        str_val = str(value)
+        str_val = str(value).strip()
         min_len = vc.get("min_length", vc.get("min"))
         max_len = vc.get("max_length", vc.get("max"))
 
@@ -126,8 +126,8 @@ def validate_field_value(
             except ValueError:
                 pass
 
-    # 3.5 Dropdown
-    elif ftype == "dropdown":
+    # 3.5 Dropdown / Radio
+    elif ftype in ("dropdown", "radio"):
         options = getattr(field, "options", [])
         if options:
             valid_opts = {

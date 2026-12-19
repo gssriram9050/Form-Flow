@@ -3563,7 +3563,7 @@
 
                 <div style="display: flex; justify-content: flex-end; gap: 0.75rem; margin-top: 2rem;">
                     <button class="btn btn-secondary" onclick="navigateTo('forms-view')">Cancel</button>
-                    <button class="btn btn-primary" onclick="submitCreateNewForm()">Create & Open Builder &rarr;</button>
+                    <button class="btn btn-primary" id="btn-create-form-submit" onclick="submitCreateNewForm()">Create & Open Builder &rarr;</button>
                 </div>
             </div>
         </section>
@@ -3622,7 +3622,7 @@
                     <div class="card">
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 0.75rem;">
                             <h3 style="font-size: 1.1rem; font-weight: 700; color: var(--text-primary);">Form Metadata</h3>
-                            <button class="btn btn-primary" onclick="saveFormDetails()">Save Details</button>
+                            <button class="btn btn-primary" id="btn-save-form-details" onclick="saveFormDetails()">Save Details</button>
                         </div>
                         <div class="form-group">
                             <label>Title <span style="color: var(--danger);">*</span></label>
@@ -3739,10 +3739,12 @@
                                 <label>Field Type</label>
                                 <select id="field-input-type" class="form-control" onchange="handleTypeChange()">
                                     <option value="text">Text</option>
+                                    <option value="textarea">Textarea</option>
                                     <option value="email">Email</option>
                                     <option value="number">Number</option>
                                     <option value="date">Date</option>
                                     <option value="dropdown">Dropdown</option>
+                                    <option value="radio">Radio</option>
                                     <option value="multi_checkbox">Multi-Checkbox</option>
                                     <option value="rating">Rating</option>
                                     <option value="file_upload">File Upload</option>
@@ -4460,35 +4462,109 @@
             return status === 502 || status === 503 || status === 504;
         }
 
-        function classifyBackendFailure(status, rawText) {
+        function formatErrorTimestamp() {
+            try {
+                return new Date().toLocaleTimeString("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                    hour12: false
+                }) + " IST";
+            } catch (_) {
+                return new Date().toISOString();
+            }
+        }
+
+        function extractEndpointPath(urlStr) {
+            if (!urlStr) return "";
+            try {
+                const u = new URL(urlStr, window.location.origin);
+                return u.pathname;
+            } catch (_) {
+                return String(urlStr).split("?")[0];
+            }
+        }
+
+        function classifyBackendFailure(status, rawText, endpoint = "", contentType = "") {
             const text = typeof rawText === "string" ? rawText : "";
+            const trimmed = text.trim();
+            const epLabel = endpoint || "server";
+            const ts = formatErrorTimestamp();
+            const ct = String(contentType || "").toLowerCase();
+            const looksLikeHtml = ct.includes("text/html") || /^<(?:!doctype|html)\b/i.test(trimmed);
+
             if (status === 429 || /\bError\s*1027\b|cf-error-code["']?\s*>\s*1027\b/i.test(text)) {
-                return "The service has temporarily reached its usage limit. Please try again later.";
+                return {
+                    detail: `Rate limit reached (HTTP 429) at ${epLabel}. Please wait a moment and try again.`,
+                    _mappedError: true,
+                    _transientWake: false,
+                    _htmlError: looksLikeHtml
+                };
             }
-            if (isTransientServerWakeStatus(status) || /\b(Bad Gateway|Service Unavailable|Application is starting|waking up)\b/i.test(text)) {
-                return "The server is waking up from idle sleep. Please wait a moment and click Retry.";
+            if (isTransientServerWakeStatus(status)) {
+                return {
+                    detail: `Backend is waking up or unavailable (HTTP ${status}) at ${epLabel} (${ts}). Please wait a moment and try again.`,
+                    _mappedError: true,
+                    _transientWake: true,
+                    _htmlError: looksLikeHtml
+                };
             }
-            if (status >= 500 || /\bError\s*(1101|1102|1105)\b|cf-error-code["']?\s*>\s*(1101|1102|1105)\b/i.test(text)) {
-                return "Something went wrong on the server. Your last action may not have been saved\u2014please try again shortly.";
+            if (looksLikeHtml) {
+                return {
+                    detail: `Unexpected HTML response (HTTP ${status}) from ${epLabel}.`,
+                    _mappedError: true,
+                    _transientWake: false,
+                    _htmlError: true
+                };
+            }
+            if (status === 500) {
+                return {
+                    detail: `Server error (HTTP 500) at ${epLabel} (${ts}). Your last action may not have been saved\u2014please try again shortly.`,
+                    _mappedError: true,
+                    _transientWake: false,
+                    _htmlError: false
+                };
+            }
+            if (status > 500 || /\bError\s*(1101|1102|1105)\b|cf-error-code["']?\s*>\s*(1101|1102|1105)\b/i.test(text)) {
+                return {
+                    detail: `Server error (HTTP ${status}) at ${epLabel} (${ts}). Please try again shortly.`,
+                    _mappedError: true,
+                    _transientWake: false,
+                    _htmlError: false
+                };
             }
             return null;
         }
 
-        function parseSafeJsonPayload(status, rawText) {
+        function parseSafeJsonPayload(status, rawText, endpoint = "", contentType = "") {
             const trimmed = typeof rawText === "string" ? rawText.trim() : "";
-            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            const ct = String(contentType || "").toLowerCase();
+            const looksLikeHtml = ct.includes("text/html") || /^<(?:!doctype|html)\b/i.test(trimmed);
+            if (!looksLikeHtml && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
                 try {
                     return JSON.parse(trimmed);
                 } catch (_) {}
             }
-            const mapped = classifyBackendFailure(status, rawText);
+            const mapped = classifyBackendFailure(status, rawText, endpoint, contentType);
             if (mapped) {
-                return { detail: mapped, _mappedError: true, _transientWake: isTransientServerWakeStatus(status) };
+                return mapped;
             }
             if (trimmed) {
-                return { _parseFailed: true, detail: trimmed.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180) || `Request failed (${status}).` };
+                return { _parseFailed: true, detail: trimmed.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 180) || `Request failed (HTTP ${status}).` };
             }
-            return { detail: status >= 400 ? `Request failed (${status}).` : "" };
+            return { detail: status >= 400 ? `Request failed (HTTP ${status}) at ${endpoint || "server"}.` : "" };
+        }
+
+        async function readApiPayload(res, fallback) {
+            if (!res) return { detail: fallback };
+            const endpoint = res._endpoint || extractEndpointPath(res.url || "");
+            try {
+                const data = await res.json();
+                return data || { detail: fallback };
+            } catch (e) {
+                return { detail: (e && e.message) || `${fallback} (HTTP ${res.status || "?"} at ${endpoint})` };
+            }
         }
 
         if (typeof window !== "undefined" && typeof window.fetch === "function") {
@@ -4496,19 +4572,25 @@
             window.fetch = async function(input, init) {
                 const urlStr = typeof input === "string" ? input : (input && input.url) || "";
                 const isApiCall = isApiRequestUrl(urlStr);
+                const endpoint = extractEndpointPath(urlStr);
                 if (isApiCall && typeof navigator !== "undefined" && navigator.onLine === false) {
-                    throw new TypeError("You appear to be offline. Reconnect to the internet and try again.");
+                    const offErr = new TypeError(`You appear to be offline (${endpoint}). Reconnect to the internet and try again.`);
+                    offErr.isOfflineError = true;
+                    throw offErr;
                 }
                 let res;
                 try {
                     res = await _nativeFetch(input, init);
                 } catch (err) {
                     if (isApiCall && (err instanceof TypeError || !err || err.name === "TypeError")) {
-                        throw new TypeError("Unable to reach the server. It may still be waking up\u2014please try again.");
+                        const netErr = new TypeError(`Unable to reach backend at ${endpoint} (${formatErrorTimestamp()}).`);
+                        netErr.isNetworkError = true;
+                        throw netErr;
                     }
                     throw err;
                 }
                 if (!isApiCall || !res) return res;
+                res._endpoint = endpoint;
 
                 let cachedTextPromise = null;
                 const readBodyText = () => {
@@ -4520,12 +4602,13 @@
                 };
                 res.json = async function() {
                     const rawText = await readBodyText();
-                    const parsed = parseSafeJsonPayload(res.status, rawText);
-                    if (res.ok && parsed && parsed._mappedError) {
+                    const ct = res.headers && typeof res.headers.get === "function" ? (res.headers.get("content-type") || "") : "";
+                    const parsed = parseSafeJsonPayload(res.status, rawText, endpoint, ct);
+                    if (res.ok && parsed && (parsed._mappedError || parsed._htmlError)) {
                         throw new Error(parsed.detail);
                     }
                     if (res.ok && parsed && parsed._parseFailed) {
-                        throw new Error("Something went wrong on the server. Your last action may not have been saved\u2014please try again shortly.");
+                        throw new Error(`Unexpected response format from ${endpoint} (${formatErrorTimestamp()}).`);
                     }
                     return parsed;
                 };
@@ -4672,11 +4755,36 @@
         let otpCooldownRemaining = 0;
         let otpCooldownTimer = null;
 
-        function extractApiError(data, fallback) {
-            if (!data) return fallback;
-            const msg = data.message || data.detail || fallback;
+        function extractApiError(data, fallback, status = null, endpoint = "") {
+            if (!data) {
+                return status ? `${fallback} (HTTP ${status}${endpoint ? " at " + endpoint : ""})` : fallback;
+            }
+            if (data._htmlError || data._mappedError) {
+                return data.detail || fallback;
+            }
+            let msg = null;
+            if (typeof data.message === "string" && data.message.trim()) {
+                msg = data.message.trim();
+            } else if (Array.isArray(data.detail)) {
+                msg = data.detail
+                    .map(item => {
+                        if (!item) return "";
+                        if (typeof item === "string") return item;
+                        const loc = Array.isArray(item.loc) ? item.loc.slice(1).join(".") : "";
+                        return loc && item.msg ? `${loc}: ${item.msg}` : (item.msg || JSON.stringify(item));
+                    })
+                    .filter(Boolean)
+                    .join("; ") || fallback;
+            } else if (typeof data.detail === "string" && data.detail.trim()) {
+                msg = data.detail.trim();
+            } else {
+                msg = fallback;
+            }
             if (data.retry_after && typeof msg === "string" && !/\d+\s*(sec|second|min|minute)/i.test(msg)) {
-                return `${msg} Try again in ${data.retry_after}s.`;
+                msg = `${msg} Try again in ${data.retry_after}s.`;
+            }
+            if (status === 500 && msg === fallback) {
+                return `Server error (HTTP 500)${endpoint ? " at " + endpoint : ""} (${formatErrorTimestamp()}).`;
             }
             return msg;
         }
@@ -5143,7 +5251,7 @@
                     }
                 } else if (isTransientServerWakeStatus(res.status)) {
                     showAuthView(initialAuthMode);
-                    setColdStartBanner(true, "Backend server is waking up from idle sleep (~75\u201390s)...");
+                    setColdStartBanner(true, `Backend server is waking up (HTTP ${res.status} at /api/auth/me, ${formatErrorTimestamp()})...`);
                     if (allowColdStartRetry) {
                         const woke = await waitForBackendWake(85000);
                         if (woke) {
@@ -5151,23 +5259,43 @@
                             return;
                         }
                     }
-                    setColdStartBanner(true, "Server is taking longer than expected to wake up. Click Retry to reconnect.");
+                    setColdStartBanner(true, `Server is still starting up (HTTP ${res.status} at /api/auth/me). Click Retry to reconnect.`);
                 } else {
+                    setColdStartBanner(false);
+                    const errPayload = await readApiPayload(res, "Unable to verify session.");
+                    const errMsg = extractApiError(errPayload, "Unable to verify session.", res.status, "/api/auth/me");
                     showAuthView(initialAuthMode);
-                    setColdStartBanner(true, "Unable to verify session right now. Click Retry to try again.");
+                    const banner = document.getElementById("auth-form-error");
+                    if (banner) {
+                        banner.textContent = errMsg;
+                        banner.style.display = "block";
+                    }
+                    showToast(errMsg, "error");
                 }
             } catch (err) {
                 console.error("Auth check failed:", err);
                 showAuthView(initialAuthMode);
-                setColdStartBanner(true, "Waking up backend server... Please wait or click Retry.");
-                if (allowColdStartRetry) {
+                if (err && err.isNetworkError && allowColdStartRetry) {
+                    const healthProbe = await pingHealthEndpointOnce();
+                    if (healthProbe) {
+                        await checkAuthAndInitialize(false);
+                        return;
+                    }
+                    setColdStartBanner(true, `Waking up backend server (/api/auth/me unreachable at ${formatErrorTimestamp()})...`);
                     const woke = await waitForBackendWake(85000);
                     if (woke) {
                         await checkAuthAndInitialize(false);
                         return;
                     }
                 }
-                setColdStartBanner(true, "Unable to reach the server. Click Retry to try again.");
+                setColdStartBanner(false);
+                const errText = (err && err.message) || `Unable to reach /api/auth/me (${formatErrorTimestamp()}).`;
+                const banner = document.getElementById("auth-form-error");
+                if (banner) {
+                    banner.textContent = errText;
+                    banner.style.display = "block";
+                }
+                showToast(errText, "error");
             }
         }
 
@@ -5769,8 +5897,8 @@
                     renderRecentForms();
                     renderFormsTable();
                 } else {
-                    const err = await res.json();
-                    showToast(err.detail || "Failed to load forms.", "error");
+                    const err = await readApiPayload(res, "Failed to load forms.");
+                    showToast(extractApiError(err, "Failed to load forms.", res.status, "/api/v1/forms"), "error");
                 }
             } catch (err) {
                 console.error("Failed to load forms:", err);
@@ -6107,6 +6235,13 @@
                 return;
             }
 
+            const submitBtn = document.getElementById("btn-create-form-submit");
+            if (submitBtn && submitBtn.disabled) return;
+            const prevBtnText = submitBtn ? submitBtn.textContent : "";
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.textContent = "Creating Form...";
+            }
             try {
                 const headers = { "Content-Type": "application/json" };
                 if (currentAuthToken) headers["Authorization"] = `Bearer ${currentAuthToken}`;
@@ -6118,14 +6253,19 @@
                     body: JSON.stringify({ title, description: desc || null })
                 });
 
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Failed to create form");
+                const data = await readApiPayload(res, "Failed to create form.");
+                if (!res.ok) throw new Error(extractApiError(data, "Failed to create form.", res.status, "/api/v1/forms"));
 
                 showToast(`Form '${data.title}' created!`);
                 await loadForms();
                 await openBuilder(data.id);
             } catch (err) {
                 showToast(err.message, "error");
+            } finally {
+                if (submitBtn) {
+                    submitBtn.disabled = false;
+                    submitBtn.textContent = prevBtnText || "Create & Open Builder \u2192";
+                }
             }
         }
 
@@ -6145,8 +6285,8 @@
                     credentials: "include",
                     headers: authHeaders()
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Archive failed");
+                const data = await readApiPayload(res, "Archive failed.");
+                if (!res.ok) throw new Error(extractApiError(data, "Archive failed.", res.status, `/api/v1/forms/${formId}/archive`));
 
                 showToast("Form archived successfully.");
                 await loadForms();
@@ -6168,8 +6308,8 @@
                     headers: authHeaders()
                 });
                 if (!res.ok) {
-                    const err = await res.json();
-                    throw new Error(err.detail || "Could not load form schema");
+                    const err = await readApiPayload(res, "Could not load form schema.");
+                    throw new Error(extractApiError(err, "Could not load form schema.", res.status, `/api/v1/forms/${formId}`));
                 }
 
                 currentActiveForm = await res.json();
@@ -6500,6 +6640,13 @@
                 action
             };
 
+            const saveRuleBtn = document.getElementById("btn-save-rule");
+            if (saveRuleBtn && saveRuleBtn.disabled) return;
+            const prevRuleBtnText = saveRuleBtn ? saveRuleBtn.textContent : "";
+            if (saveRuleBtn) {
+                saveRuleBtn.disabled = true;
+                saveRuleBtn.textContent = "Saving Rule...";
+            }
             try {
                 if (editId) {
                     const res = await fetch(`${API_BASE}/rules/${editId}`, {
@@ -6508,8 +6655,8 @@
                         headers: authHeaders({ "Content-Type": "application/json" }),
                         body: JSON.stringify(payload)
                     });
-                    const data = await res.json();
-                    if (!res.ok) throw new Error(data.detail || "Failed to update rule");
+                    const data = await readApiPayload(res, "Failed to update rule.");
+                    if (!res.ok) throw new Error(extractApiError(data, "Failed to update rule.", res.status, `/api/v1/rules/${editId}`));
                     showToast("Conditional rule updated.");
                 } else {
                     const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/rules`, {
@@ -6518,8 +6665,8 @@
                         headers: authHeaders({ "Content-Type": "application/json" }),
                         body: JSON.stringify(payload)
                     });
-                    const data = await res.json();
-                    if (!res.ok) throw new Error(data.detail || "Failed to create rule");
+                    const data = await readApiPayload(res, "Failed to create rule.");
+                    if (!res.ok) throw new Error(extractApiError(data, "Failed to create rule.", res.status, `/api/v1/forms/${currentActiveForm.id}/rules`));
                     showToast("Conditional rule created.");
                 }
 
@@ -6527,6 +6674,11 @@
                 await openBuilder(currentActiveForm.id);
             } catch (err) {
                 showToast(err.message, "error");
+            } finally {
+                if (saveRuleBtn) {
+                    saveRuleBtn.disabled = false;
+                    saveRuleBtn.textContent = prevRuleBtnText || "Save Rule";
+                }
             }
         }
 
@@ -6546,8 +6698,8 @@
                     credentials: "include",
                     headers: authHeaders()
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Failed to delete rule");
+                const data = await readApiPayload(res, "Failed to delete rule.");
+                if (!res.ok) throw new Error(extractApiError(data, "Failed to delete rule.", res.status, `/api/v1/rules/${ruleId}`));
                 showToast("Conditional rule deleted.");
                 await openBuilder(currentActiveForm.id);
             } catch (err) {
@@ -6570,6 +6722,13 @@
                 return;
             }
 
+            const saveDetailsBtn = document.getElementById("btn-save-form-details");
+            if (saveDetailsBtn && saveDetailsBtn.disabled) return;
+            const prevDetailsText = saveDetailsBtn ? saveDetailsBtn.textContent : "";
+            if (saveDetailsBtn) {
+                saveDetailsBtn.disabled = true;
+                saveDetailsBtn.textContent = "Saving...";
+            }
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}`, {
                     method: "PUT",
@@ -6578,14 +6737,19 @@
                     body: JSON.stringify({ title, description: desc || null })
                 });
 
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Update failed");
+                const data = await readApiPayload(res, "Update failed.");
+                if (!res.ok) throw new Error(extractApiError(data, "Update failed.", res.status, `/api/v1/forms/${currentActiveForm.id}`));
 
                 showToast("Form details saved.");
                 await loadForms();
                 await openBuilder(currentActiveForm.id);
             } catch (err) {
                 showToast(err.message, "error");
+            } finally {
+                if (saveDetailsBtn) {
+                    saveDetailsBtn.disabled = false;
+                    saveDetailsBtn.textContent = prevDetailsText || "Save Details";
+                }
             }
         }
 
@@ -6593,9 +6757,9 @@
         function handleTypeChange() {
             const type = document.getElementById("field-input-type").value;
             const optGroup = document.getElementById("options-textarea-group");
-            optGroup.style.display = (type === "dropdown" || type === "multi_checkbox") ? "block" : "none";
+            optGroup.style.display = (type === "dropdown" || type === "radio" || type === "multi_checkbox") ? "block" : "none";
 
-            document.getElementById("val-config-text").style.display = (type === "text") ? "grid" : "none";
+            document.getElementById("val-config-text").style.display = (type === "text" || type === "textarea") ? "grid" : "none";
             document.getElementById("val-config-number").style.display = (type === "number") ? "grid" : "none";
             document.getElementById("val-config-date").style.display = (type === "date") ? "grid" : "none";
             document.getElementById("val-config-file").style.display = (type === "file_upload") ? "block" : "none";
@@ -6684,21 +6848,36 @@
             }
 
             const validationConfig = {};
-            if (fieldType === "text") {
+            if (fieldType === "text" || fieldType === "textarea") {
                 const minLen = (document.getElementById("field-input-min-len")?.value || "").trim();
                 const maxLen = (document.getElementById("field-input-max-len")?.value || "").trim();
                 if (minLen !== "") validationConfig.min_length = Number(minLen);
                 if (maxLen !== "") validationConfig.max_length = Number(maxLen);
+                if (minLen !== "" && maxLen !== "" && validationConfig.min_length > validationConfig.max_length) {
+                    showToast("Min length cannot exceed Max length.", "error");
+                    document.getElementById("field-input-min-len")?.focus();
+                    return;
+                }
             } else if (fieldType === "number") {
                 const minN = (document.getElementById("field-input-min-num")?.value || "").trim();
                 const maxN = (document.getElementById("field-input-max-num")?.value || "").trim();
                 if (minN !== "") validationConfig.min_value = Number(minN);
                 if (maxN !== "") validationConfig.max_value = Number(maxN);
+                if (minN !== "" && maxN !== "" && validationConfig.min_value > validationConfig.max_value) {
+                    showToast("Min value cannot exceed Max value.", "error");
+                    document.getElementById("field-input-min-num")?.focus();
+                    return;
+                }
             } else if (fieldType === "date") {
                 const minD = (document.getElementById("field-input-min-date")?.value || "").trim();
                 const maxD = (document.getElementById("field-input-max-date")?.value || "").trim();
                 if (minD !== "") validationConfig.min_date = minD;
                 if (maxD !== "") validationConfig.max_date = maxD;
+                if (minD && maxD && minD > maxD) {
+                    showToast("Min date cannot be after Max date.", "error");
+                    (document.getElementById("field-input-min-date")?._ffTrigger || document.getElementById("field-input-min-date"))?.focus();
+                    return;
+                }
             } else if (fieldType === "file_upload") {
                 const extStr = (document.getElementById("field-input-allowed-ext")?.value || "").trim();
                 if (extStr !== "") {
@@ -6709,10 +6888,15 @@
                 const maxR = (document.getElementById("field-input-max-rating")?.value || "").trim();
                 if (minR !== "") validationConfig.min_rating = Number(minR);
                 if (maxR !== "") validationConfig.max_rating = Number(maxR);
+                if (minR !== "" && maxR !== "" && validationConfig.min_rating > validationConfig.max_rating) {
+                    showToast("Min rating cannot exceed Max rating.", "error");
+                    document.getElementById("field-input-min-rating")?.focus();
+                    return;
+                }
             }
 
             let options = null;
-            if (fieldType === "dropdown" || fieldType === "multi_checkbox") {
+            if (fieldType === "dropdown" || fieldType === "radio" || fieldType === "multi_checkbox") {
                 const optLines = (document.getElementById("field-input-options")?.value || "")
                     .split("\n")
                     .map(l => l.trim())
@@ -6742,6 +6926,13 @@
                 options
             };
 
+            const saveQBtn = document.getElementById("btn-save-question");
+            if (saveQBtn && saveQBtn.disabled) return;
+            const prevQBtnText = saveQBtn ? saveQBtn.textContent : "";
+            if (saveQBtn) {
+                saveQBtn.disabled = true;
+                saveQBtn.textContent = editId ? "Updating..." : "Adding...";
+            }
             try {
                 if (editId) {
                     const res = await fetch(`${API_BASE}/fields/${editId}`, {
@@ -6750,8 +6941,8 @@
                         headers: authHeaders({ "Content-Type": "application/json" }),
                         body: JSON.stringify(payload)
                     });
-                    const data = await res.json();
-                    if (!res.ok) throw new Error(data.detail || "Update failed");
+                    const data = await readApiPayload(res, "Update failed.");
+                    if (!res.ok) throw new Error(extractApiError(data, "Update failed.", res.status, `/api/v1/fields/${editId}`));
                     showToast(`Question '${data.label}' updated.`);
                 } else {
                     const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/fields`, {
@@ -6760,8 +6951,8 @@
                         headers: authHeaders({ "Content-Type": "application/json" }),
                         body: JSON.stringify(payload)
                     });
-                    const data = await res.json();
-                    if (!res.ok) throw new Error(data.detail || "Add failed");
+                    const data = await readApiPayload(res, "Add failed.");
+                    if (!res.ok) throw new Error(extractApiError(data, "Add failed.", res.status, `/api/v1/forms/${currentActiveForm.id}/fields`));
                     showToast(`Question '${data.label}' added.`);
                 }
 
@@ -6769,6 +6960,13 @@
                 await openBuilder(currentActiveForm.id);
             } catch (err) {
                 showToast(err.message, "error");
+            } finally {
+                if (saveQBtn) {
+                    saveQBtn.disabled = false;
+                    if (saveQBtn.textContent === "Updating..." || saveQBtn.textContent === "Adding...") {
+                        saveQBtn.textContent = prevQBtnText || "Add Question";
+                    }
+                }
             }
         }
 
@@ -6788,8 +6986,8 @@
                     credentials: "include",
                     headers: authHeaders()
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Delete failed");
+                const data = await readApiPayload(res, "Delete failed.");
+                if (!res.ok) throw new Error(extractApiError(data, "Delete failed.", res.status, `/api/v1/fields/${fieldId}`));
 
                 showToast("Question deleted.");
                 await openBuilder(currentActiveForm.id);
@@ -6869,6 +7067,9 @@
         // Versioning & Publishing
         // ---------------------------------------------------------------------
         async function publishCurrentForm() {
+            const hBtn = document.getElementById("btn-header-publish");
+            const sBtn = document.getElementById("btn-side-publish");
+            if ((hBtn && hBtn.disabled) || (sBtn && sBtn.disabled)) return;
             const confirmed = await showConfirmModal({
                 title: "Publish Form Version",
                 message: "Publish this form version?",
@@ -6878,14 +7079,16 @@
             });
             if (!confirmed) return;
 
+            if (hBtn) hBtn.disabled = true;
+            if (sBtn) sBtn.disabled = true;
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/publish`, {
                     method: "POST",
                     credentials: "include",
                     headers: authHeaders()
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Publishing failed");
+                const data = await readApiPayload(res, "Publishing failed.");
+                if (!res.ok) throw new Error(extractApiError(data, "Publishing failed.", res.status, `/api/v1/forms/${currentActiveForm.id}/publish`));
 
                 const banner = document.getElementById("published-status-banner");
                 document.getElementById("banner-version-num").textContent = data.version_number || 1;
@@ -6897,24 +7100,35 @@
                 await openBuilder(currentActiveForm.id);
             } catch (err) {
                 showToast(err.message, "error");
+            } finally {
+                if (hBtn) hBtn.disabled = false;
+                if (sBtn) sBtn.disabled = false;
             }
         }
 
         async function createNewDraftVersion() {
+            const hBtn = document.getElementById("btn-header-new-draft");
+            const sBtn = document.getElementById("btn-side-new-draft");
+            if ((hBtn && hBtn.disabled) || (sBtn && sBtn.disabled)) return;
+            if (hBtn) hBtn.disabled = true;
+            if (sBtn) sBtn.disabled = true;
             try {
                 const res = await fetch(`${API_BASE}/forms/${currentActiveForm.id}/new-draft`, {
                     method: "POST",
                     credentials: "include",
                     headers: authHeaders()
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Failed to create draft");
+                const data = await readApiPayload(res, "Failed to create draft.");
+                if (!res.ok) throw new Error(extractApiError(data, "Failed to create draft.", res.status, `/api/v1/forms/${currentActiveForm.id}/new-draft`));
 
                 showToast(`New draft created (Version ${data.version_number})!`);
                 await loadForms();
                 await openBuilder(currentActiveForm.id);
             } catch (err) {
                 showToast(err.message, "error");
+            } finally {
+                if (hBtn) hBtn.disabled = false;
+                if (sBtn) sBtn.disabled = false;
             }
         }
 
@@ -6978,8 +7192,8 @@
                     credentials: "include",
                     headers: authHeaders()
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Failed to fetch snapshot");
+                const data = await readApiPayload(res, "Failed to fetch snapshot.");
+                if (!res.ok) throw new Error(extractApiError(data, "Failed to fetch snapshot.", res.status, `/api/v1/forms/${formId}/versions/${versionId}`));
 
                 document.getElementById("snapshot-modal-title").textContent = `Version ${data.version_number} Snapshot Details`;
                 document.getElementById("snapshot-modal-meta").textContent =
@@ -7083,8 +7297,8 @@
                 const url = `${API_BASE}/forms/${analyticsActiveFormId}/analytics${qs ? '?' + qs : ''}`;
                 const res = await fetch(url, { credentials: "include", headers });
                 if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    throw new Error(err.detail || "Failed to load form analytics");
+                    const err = await readApiPayload(res, "Failed to load form analytics.");
+                    throw new Error(extractApiError(err, "Failed to load form analytics.", res.status, `/api/v1/forms/${analyticsActiveFormId}/analytics`));
                 }
 
                 const data = await res.json();
@@ -7366,8 +7580,8 @@
 
                 const res = await fetch(`${API_BASE}/forms/${formId}/responses?${params.toString()}`, { credentials: "include", headers });
                 if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    throw new Error(err.detail || "Failed to load form responses");
+                    const err = await readApiPayload(res, "Failed to load form responses.");
+                    throw new Error(extractApiError(err, "Failed to load form responses.", res.status, `/api/v1/forms/${formId}/responses`));
                 }
 
                 const data = await res.json();
@@ -7610,8 +7824,8 @@
                     headers: authHeaders()
                 });
                 if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    throw new Error(err.message || err.detail || "Download authorization failed");
+                    const err = await readApiPayload(res, "Download authorization failed.");
+                    throw new Error(extractApiError(err, "Download authorization failed.", res.status, `/api/v1/files/${fileId}`));
                 }
 
                 const data = await res.json();
@@ -7649,8 +7863,8 @@
                     headers: authHeaders()
                 });
                 if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    throw new Error(err.detail || `Failed to export ${ext.toUpperCase()}`);
+                    const err = await readApiPayload(res, `Failed to export ${ext.toUpperCase()}.`);
+                    throw new Error(extractApiError(err, `Failed to export ${ext.toUpperCase()}.`, res.status, `/api/v1/forms/${currentSubsFormId}/export/${ext}`));
                 }
 
                 const blob = await res.blob();
@@ -7682,8 +7896,8 @@
             try {
                 const res = await fetch(`${API_BASE}/responses/${subId}`, { credentials: "include", headers: authHeaders() });
                 if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    throw new Error(err.detail || "Failed to load response details");
+                    const err = await readApiPayload(res, "Failed to load response details.");
+                    throw new Error(extractApiError(err, "Failed to load response details.", res.status, `/api/v1/responses/${subId}`));
                 }
                 const d = await res.json();
 
@@ -7796,9 +8010,9 @@
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ response_ids: Array.from(selectedResponseIds) })
                 });
-                const data = await res.json().catch(() => ({}));
+                const data = await readApiPayload(res, "Bulk deletion failed.");
                 if (!res.ok) {
-                    throw new Error(data.detail || "Bulk deletion failed");
+                    throw new Error(extractApiError(data, "Bulk deletion failed.", res.status, `/api/v1/forms/${currentSubsFormId}/responses/bulk-delete`));
                 }
 
                 closeModal("modal-bulk-delete-confirm");
@@ -7828,8 +8042,8 @@
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ retention_days: daysVal })
                 });
-                const data = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(data.detail || "Failed to save retention policy");
+                const data = await readApiPayload(res, "Failed to save retention policy.");
+                if (!res.ok) throw new Error(extractApiError(data, "Failed to save retention policy.", res.status, `/api/v1/forms/${currentSubsFormId}/retention`));
                 showToast(data.message || `Retention policy saved (${daysVal} days).`);
             } catch (err) {
                 showToast(err.message, "error");
@@ -7851,8 +8065,8 @@
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ retention_days: daysVal })
                 });
-                const data = await res.json().catch(() => ({}));
-                if (!res.ok) throw new Error(data.detail || "Failed to apply retention archival");
+                const data = await readApiPayload(res, "Failed to apply retention archival.");
+                if (!res.ok) throw new Error(extractApiError(data, "Failed to apply retention archival.", res.status, `/api/v1/forms/${currentSubsFormId}/retention/apply`));
                 showToast(data.message || `Archived ${data.archived_count} response(s).`);
                 await openSubmissionsViewer(currentSubsFormId, 1);
             } catch (err) {
@@ -7895,8 +8109,8 @@
                     credentials: "include",
                     headers: authHeaders()
                 });
-                const data = await res.json();
-                if (!res.ok) throw new Error(data.detail || "Failed to generate link");
+                const data = await readApiPayload(res, "Failed to generate link.");
+                if (!res.ok) throw new Error(extractApiError(data, "Failed to generate link.", res.status, `/api/v1/forms/${shareTargetFormId}/generate-link`));
 
                 const publicUrl = buildShareablePublicUrl(data.shareable_slug);
                 document.getElementById("share-generate-section").style.display = "none";
@@ -7951,7 +8165,7 @@
                 const res = await fetch(`${API_BASE}/public/${slug}`);
                 if (!res.ok) {
                     if (isTransientServerWakeStatus(res.status)) {
-                        showPublicErrorState(res.status, "The server is waking up from idle sleep (~75\u201390s). Please wait...", true);
+                        showPublicErrorState(res.status, `Backend server is waking up (HTTP ${res.status} at /api/v1/public/${slug}, ${formatErrorTimestamp()}). Please wait...`, true);
                         if (allowColdStartRetry) {
                             const woke = await waitForBackendWake(85000);
                             if (woke) {
@@ -7959,11 +8173,11 @@
                                 return;
                             }
                         }
-                        showPublicErrorState(res.status, "Server is still starting up. Click Retry Connection to load this form.", true);
+                        showPublicErrorState(res.status, `Server is still starting up (HTTP ${res.status} at /api/v1/public/${slug}). Click Retry Connection to load this form.`, true);
                         return;
                     }
-                    const errData = await res.json().catch(() => ({}));
-                    showPublicErrorState(res.status, errData.detail, false);
+                    const errData = await readApiPayload(res, "Unable to load form.");
+                    showPublicErrorState(res.status, extractApiError(errData, null, res.status, `/api/v1/public/${slug}`), false);
                     return;
                 }
 
@@ -7980,15 +8194,15 @@
                     }
                 } catch (_) {}
             } catch (err) {
-                showPublicErrorState(503, "Waking up backend server... Please wait or click Retry Connection.", true);
-                if (allowColdStartRetry) {
+                if (err && err.isNetworkError && allowColdStartRetry) {
+                    showPublicErrorState(503, `Waking up backend server (/api/v1/public/${slug} unreachable at ${formatErrorTimestamp()})...`, true);
                     const woke = await waitForBackendWake(85000);
                     if (woke) {
                         await loadPublicForm(slug, false);
                         return;
                     }
                 }
-                showPublicErrorState(500, err && err.message ? err.message : "Unable to reach the server. Click Retry Connection to try again.", true);
+                showPublicErrorState(500, (err && err.message) || `Unable to reach the server (${formatErrorTimestamp()}). Click Retry Connection to try again.`, true);
             }
         }
 
@@ -8447,9 +8661,28 @@
             evaluatePublicConditionalRules();
         }
 
+        const activeFileUploads = new Set();
+
+        function syncPublicSubmitUploadState() {
+            const btn = document.getElementById("btn-submit-response");
+            if (!btn) return;
+            if (activeFileUploads.size > 0) {
+                btn.disabled = true;
+                btn.textContent = "Uploading File...";
+            } else if (btn.textContent === "Uploading File...") {
+                btn.disabled = false;
+                btn.textContent = "Submit Response";
+            }
+        }
+
         async function handlePublicSubmit(event) {
             event.preventDefault();
             if (!currentPublicFormData) return;
+
+            if (activeFileUploads.size > 0) {
+                showToast("Please wait for file uploads to complete before submitting.", "warning");
+                return;
+            }
 
             const formEl = document.getElementById("public-form-element");
             // Clear any previous inline errors and reset borders
@@ -8498,11 +8731,20 @@
                         const rawDate = String(val).trim();
                         if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate) || Number.isNaN(Date.parse(rawDate))) {
                             fieldErr = "Please select a valid date.";
+                        } else if (vc.min_date && rawDate < String(vc.min_date).trim()) {
+                            fieldErr = `Date must be on or after ${vc.min_date}.`;
+                        } else if (vc.max_date && rawDate > String(vc.max_date).trim()) {
+                            fieldErr = `Date must be on or before ${vc.max_date}.`;
                         }
-                    } else if (f.field_type === "dropdown" && Array.isArray(f.options) && f.options.length > 0) {
+                    } else if ((f.field_type === "dropdown" || f.field_type === "radio") && Array.isArray(f.options) && f.options.length > 0) {
                         const validValues = new Set(f.options.map(o => String(o.value)));
                         if (!validValues.has(String(val))) {
                             fieldErr = "Please select a valid option from the list.";
+                        }
+                    } else if (f.field_type === "file_upload") {
+                        const hiddenFileVal = document.getElementById(`file-path-val-${f.id}`);
+                        if (!hiddenFileVal || !hiddenFileVal.value) {
+                            fieldErr = "File upload did not complete. Please select and upload the file again.";
                         }
                     } else if (f.field_type === "number" || f.field_type === "rating") {
                         const numVal = Number(val);
@@ -8579,11 +8821,6 @@
                         const hiddenFileVal = document.getElementById(`file-path-val-${f.id}`);
                         if (hiddenFileVal && hiddenFileVal.value) {
                             val = hiddenFileVal.value;
-                        } else {
-                            const fileInput = formEl.querySelector(`input[type="file"][data-fid="${f.id}"]`) || formEl.querySelector(`input[data-fid="${f.id}"]`);
-                            if (fileInput && fileInput.files && fileInput.files[0]) {
-                                val = fileInput.files[0].name;
-                            }
                         }
                     } else if (f.field_type === "number" || f.field_type === "rating") {
                         const input = formEl.querySelector(`input[data-fid="${f.id}"], select[data-fid="${f.id}"]`);
@@ -8619,7 +8856,7 @@
                     body: JSON.stringify(payload)
                 });
 
-                const data = await res.json();
+                const data = await readApiPayload(res, "Submission validation failed.");
                 if (!res.ok) {
                     if (data.errors) {
                         let firstErrInp = null;
@@ -8641,7 +8878,7 @@
                             focusTarget.focus({ preventScroll: true });
                         }
                     }
-                    throw new Error(data.detail || "Submission validation failed");
+                    throw new Error(extractApiError(data, "Submission validation failed.", res.status, `/api/v1/public/${slugOrId}/submit`));
                 }
 
                 document.getElementById("public-form-card").style.display = "none";
@@ -8714,6 +8951,26 @@
             if (percentText) percentText.textContent = '15%';
             if (statusText) statusText.textContent = 'Uploading...';
 
+            if (hiddenInput) {
+                hiddenInput.value = "";
+                hiddenInput.removeAttribute("data-file-id");
+                hiddenInput.removeAttribute("data-file-name");
+                hiddenInput.removeAttribute("data-file-size");
+            }
+
+            const uploadToken = String(fieldId);
+            activeFileUploads.add(uploadToken);
+            syncPublicSubmitUploadState();
+            let uploadSettled = false;
+            const finishUpload = () => {
+                if (uploadSettled) return;
+                uploadSettled = true;
+                activeFileUploads.delete(uploadToken);
+                syncPublicSubmitUploadState();
+                window.FormFlowWakeup?.endBusy?.(`upload:${uploadToken}`);
+            };
+            window.FormFlowWakeup?.beginBusy?.(`upload:${uploadToken}`);
+
             const formData = new FormData();
             formData.append("file", file);
             if (currentPublicFormData && currentPublicFormData.id) {
@@ -8735,13 +8992,15 @@
                 };
 
                 xhr.onload = function() {
+                    finishUpload();
+                    const xhrCt = xhr.getResponseHeader("content-type") || "";
                     if (xhr.status >= 200 && xhr.status < 300) {
-                        const resData = parseSafeJsonPayload(xhr.status, xhr.responseText);
+                        const resData = parseSafeJsonPayload(xhr.status, xhr.responseText, "/api/v1/upload", xhrCt);
                         if (resData && resData._mappedError) {
                             if (progressWrap) progressWrap.style.display = 'none';
                             if (hiddenInput) hiddenInput.value = "";
                             if (errDiv) {
-                                errDiv.textContent = resData.detail;
+                                errDiv.textContent = extractApiError(resData, "File upload failed.", xhr.status, "/api/v1/upload");
                                 errDiv.style.display = 'block';
                             }
                             event.target.value = "";
@@ -8760,13 +9019,15 @@
                         }, 400);
 
                         if (hiddenInput) {
-                            hiddenInput.value = resData.file_path || resData.stored_name;
-                            hiddenInput.setAttribute("data-file-id", resData.id);
+                            hiddenInput.value = resData.file_path || resData.stored_name || "";
+                            hiddenInput.setAttribute("data-file-id", resData.id || "");
+                            hiddenInput.setAttribute("data-file-name", file.name || resData.original_filename || "");
+                            hiddenInput.setAttribute("data-file-size", String(file.size || resData.file_size || 0));
                         }
                         evaluatePublicConditionalRules();
                     } else {
-                        const errRes = parseSafeJsonPayload(xhr.status, xhr.responseText);
-                        const msg = (errRes && errRes.detail) || "File upload failed.";
+                        const errRes = parseSafeJsonPayload(xhr.status, xhr.responseText, "/api/v1/upload", xhrCt);
+                        const msg = extractApiError(errRes, "File upload failed.", xhr.status, "/api/v1/upload");
                         if (progressWrap) progressWrap.style.display = 'none';
                         if (hiddenInput) hiddenInput.value = "";
                         if (errDiv) {
@@ -8778,26 +9039,42 @@
                 };
 
                 xhr.onerror = function() {
+                    finishUpload();
                     if (progressWrap) progressWrap.style.display = 'none';
+                    if (hiddenInput) hiddenInput.value = "";
                     if (errDiv) {
                         errDiv.textContent = "Unable to reach the server. Please check your internet connection and try again.";
                         errDiv.style.display = 'block';
                     }
                 };
 
+                xhr.onabort = function() {
+                    finishUpload();
+                    if (progressWrap) progressWrap.style.display = 'none';
+                };
+
                 xhr.send(formData);
             } catch(err) {
+                finishUpload();
                 if (progressWrap) progressWrap.style.display = 'none';
                 if (errDiv) {
-                    errDiv.textContent = err.detail || err.message || "File exceeds 5 MB limit";
+                    errDiv.textContent = err.detail || err.message || "File upload failed.";
                     errDiv.style.display = 'block';
                 }
             }
         }
 
         function clearUploadedFile(fieldId) {
+            activeFileUploads.delete(String(fieldId));
+            syncPublicSubmitUploadState();
+            window.FormFlowWakeup?.endBusy?.(`upload:${String(fieldId)}`);
             const hiddenInp = document.getElementById(`file-path-val-${fieldId}`);
-            if (hiddenInp) hiddenInp.value = "";
+            if (hiddenInp) {
+                hiddenInp.value = "";
+                hiddenInp.removeAttribute("data-file-id");
+                hiddenInp.removeAttribute("data-file-name");
+                hiddenInp.removeAttribute("data-file-size");
+            }
             const fileInp = document.querySelector(`input[name="file_input_${fieldId}"]`);
             if (fileInp) fileInp.value = "";
             const errDiv = document.getElementById(`err-msg-${fieldId}`);

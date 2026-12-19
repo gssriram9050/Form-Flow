@@ -151,14 +151,14 @@ def _render_email_shell(
 
 
 def _sanitize_header_address(value: str, label: str) -> str:
-    cleaned = (value or "").strip()
-    if "\r" in cleaned or "\n" in cleaned:
+    raw = value or ""
+    if "\r" in raw or "\n" in raw:
         raise AppAPIError(
             status_code=400,
             code="invalid_email_header",
             message=f"Invalid {label} header value.",
         )
-    return cleaned
+    return raw.strip()
 
 
 def build_resend_payload(
@@ -221,10 +221,11 @@ async def send_critical_email(
 ) -> None:
     """Send an awaited email (such as OTP) and map transient provider failures cleanly."""
     try:
-        status_code, _ = await send_resend_email(cfg, to_email, subject, html_body, text_body)
+        status_code, resp_text = await send_resend_email(cfg, to_email, subject, html_body, text_body)
     except AppAPIError:
         raise
     except Exception:
+        logger.exception("Resend email delivery failed with network/client error (endpoint=%s)", cfg.api_url)
         raise AppAPIError(
             status_code=503,
             code="email_service_unavailable",
@@ -232,6 +233,7 @@ async def send_critical_email(
         )
 
     if status_code == 429:
+        logger.warning("Resend rate-limited email delivery (status=429)")
         raise AppAPIError(
             status_code=429,
             code="email_rate_limited",
@@ -239,12 +241,14 @@ async def send_critical_email(
             retry_after=60,
         )
     if status_code >= 500 or status_code == 503:
+        logger.warning("Resend temporary outage status=%s body=%s", status_code, (resp_text or "")[:300])
         raise AppAPIError(
             status_code=503,
             code="email_service_unavailable",
             message="Our email service is temporarily unavailable. Please try again shortly.",
         )
     if status_code >= 400:
+        logger.warning("Resend rejected email status=%s body=%s", status_code, (resp_text or "")[:300])
         raise AppAPIError(
             status_code=502,
             code="email_delivery_failed",

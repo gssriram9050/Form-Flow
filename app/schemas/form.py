@@ -61,17 +61,6 @@ class FormResponse(FormBase):
     model_config = ConfigDict(from_attributes=True)
 
 
-class FormDetailResponse(FormResponse):
-    """Complete form schema with all associated fields, options, and active version."""
-    version_id: uuid.UUID
-    version_number: int
-    shareable_slug: str
-    fields: List[FieldResponse] = []
-    conditional_rules: List[ConditionalRuleResponse] = []
-
-    model_config = ConfigDict(from_attributes=True)
-
-
 class ConditionalRuleResponse(BaseModel):
     """Serialized rule configuration for a form version snapshot."""
     id: uuid.UUID
@@ -81,6 +70,17 @@ class ConditionalRuleResponse(BaseModel):
     comparison_value: Optional[str] = None
     target_field_id: uuid.UUID
     action: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class FormDetailResponse(FormResponse):
+    """Complete form schema with all associated fields, options, and active version."""
+    version_id: uuid.UUID
+    version_number: int
+    shareable_slug: str
+    fields: List[FieldResponse] = []
+    conditional_rules: List[ConditionalRuleResponse] = []
 
     model_config = ConfigDict(from_attributes=True)
 

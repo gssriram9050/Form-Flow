@@ -4742,8 +4742,8 @@
             if (status && status >= 400 && status < 500 && typeof msg === "string" && !new RegExp(`\\bHTTP\\s*${status}\\b`).test(msg)) {
                 msg = `${msg} (HTTP ${status})`;
             }
-            if (status === 500 && msg === fallback) {
-                return `Server error (HTTP 500)${endpoint ? " at " + endpoint : ""} (${formatErrorTimestamp()}).`;
+            if (status === 500 && !data._htmlError) {
+                return `Server error (HTTP 500)${endpoint ? " at " + endpoint : ""} (${formatErrorTimestamp()}). Your last action may not have been saved\u2014please try again shortly.`;
             }
             return msg;
         }

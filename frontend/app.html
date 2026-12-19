@@ -4555,11 +4555,21 @@
         async function readApiPayload(res, fallback) {
             if (!res) return { detail: fallback };
             const endpoint = res._endpoint || extractEndpointPath(res.url || "");
+            const retryAfterHdr = res.headers && typeof res.headers.get === "function"
+                ? res.headers.get("retry-after")
+                : null;
+            const attachRetryAfter = (obj) => {
+                if (obj && typeof obj === "object" && !obj.retry_after && retryAfterHdr) {
+                    const sec = parseInt(retryAfterHdr, 10);
+                    if (!Number.isNaN(sec) && sec > 0) obj.retry_after = sec;
+                }
+                return obj;
+            };
             try {
                 const data = await res.json();
-                return data || { detail: fallback };
+                return attachRetryAfter(data || { detail: fallback });
             } catch (e) {
-                return { detail: (e && e.message) || `${fallback} (HTTP ${res.status || "?"} at ${endpoint})` };
+                return attachRetryAfter({ detail: (e && e.message) || `${fallback} (HTTP ${res.status || "?"} at ${endpoint})` });
             }
         }
 
@@ -4729,6 +4739,9 @@
             if (data.retry_after && typeof msg === "string" && !/\d+\s*(sec|second|min|minute)/i.test(msg)) {
                 msg = `${msg} Try again in ${data.retry_after}s.`;
             }
+            if (status && status >= 400 && status < 500 && typeof msg === "string" && !new RegExp(`\\bHTTP\\s*${status}\\b`).test(msg)) {
+                msg = `${msg} (HTTP ${status})`;
+            }
             if (status === 500 && msg === fallback) {
                 return `Server error (HTTP 500)${endpoint ? " at " + endpoint : ""} (${formatErrorTimestamp()}).`;
             }
@@ -4888,9 +4901,9 @@
                     headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify({ full_name: trimmed })
                 });
-                const data = await res.json().catch(() => ({}));
+                const data = await readApiPayload(res, "Could not update display name.");
                 if (!res.ok) {
-                    throw new Error(extractApiError(data, "Could not update display name."));
+                    throw new Error(extractApiError(data, "Could not update display name.", res.status, "/api/auth/profile"));
                 }
                 if (data.user) currentUser = data.user;
                 else if (currentUser) currentUser.full_name = trimmed;
@@ -5063,9 +5076,9 @@
                     headers: authHeaders(),
                     body: formData
                 });
-                const data = await res.json().catch(() => ({}));
+                const data = await readApiPayload(res, "Could not upload profile photo.");
                 if (!res.ok) {
-                    throw new Error(extractApiError(data, "Could not upload profile photo."));
+                    throw new Error(extractApiError(data, "Could not upload profile photo.", res.status, "/api/auth/avatar"));
                 }
                 if (data.user) currentUser = data.user;
                 else if (currentUser) currentUser.avatar_url = data.avatar_url;
@@ -5098,9 +5111,9 @@
                     credentials: "include",
                     headers: authHeaders()
                 });
-                const data = await res.json().catch(() => ({}));
+                const data = await readApiPayload(res, "Could not remove profile photo.");
                 if (!res.ok) {
-                    throw new Error(extractApiError(data, "Could not remove profile photo."));
+                    throw new Error(extractApiError(data, "Could not remove profile photo.", res.status, "/api/auth/avatar"));
                 }
                 if (data.user) currentUser = data.user;
                 else if (currentUser) currentUser.avatar_url = null;
@@ -5142,13 +5155,12 @@
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ oauth_code: oauthCode })
                     });
-                    const exData = await exRes.json().catch(() => ({}));
+                    const exData = await readApiPayload(exRes, "Google sign-in could not be completed. Please try again.");
                     if (exRes.ok && exData && exData.access_token) {
                         currentAuthToken = exData.access_token;
                         try { localStorage.setItem("auth_token", currentAuthToken); } catch (_) {}
                         if (exData.user) {
                             currentUser = exData.user;
-                            setColdStartBanner(false);
                             renderUserProfileUI();
                             showWorkspace();
                             await loadForms();
@@ -5157,7 +5169,7 @@
                     } else if (exRes.ok && !exData.access_token) {
                         // Fall through to /api/auth/me cookie check below
                     } else if (!oauthError) {
-                        oauthError = extractApiError(exData, "Google sign-in could not be completed. Please try again.");
+                        oauthError = extractApiError(exData, "Google sign-in could not be completed. Please try again.", exRes.status, "/api/auth/google/exchange");
                     }
                 } catch (exErr) {
                     if (!oauthError) {
@@ -5173,13 +5185,11 @@
                 });
 
                 if (res.ok) {
-                    setColdStartBanner(false);
                     currentUser = await res.json();
                     renderUserProfileUI();
                     showWorkspace();
                     await loadForms();
                 } else if (res.status === 401 || res.status === 403) {
-                    setColdStartBanner(false);
                     currentAuthToken = null;
                     currentUser = null;
                     try { localStorage.removeItem("auth_token"); } catch (_) {}
@@ -5449,10 +5459,10 @@
                             full_name: (nameInp?.value || "").trim() || null
                         })
                     });
-                    const data = await res.json().catch(() => ({}));
+                    const data = await readApiPayload(res, "Could not resend verification code.");
                     if (!res.ok) {
                         if (data.retry_after) startOtpCooldown(data.retry_after);
-                        throw new Error(extractApiError(data, "Could not resend verification code."));
+                        throw new Error(extractApiError(data, "Could not resend verification code.", res.status, "/api/auth/signup/request-otp"));
                     }
                     startOtpCooldown(data.cooldown_seconds || 60);
                     showToast("A new 6-digit verification code was sent.");
@@ -5463,10 +5473,10 @@
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ email: pendingOtpEmail })
                     });
-                    const data = await res.json().catch(() => ({}));
+                    const data = await readApiPayload(res, "Could not resend reset code.");
                     if (!res.ok) {
                         if (data.retry_after) startOtpCooldown(data.retry_after);
-                        throw new Error(extractApiError(data, "Could not resend reset code."));
+                        throw new Error(extractApiError(data, "Could not resend reset code.", res.status, "/api/auth/forgot-password"));
                     }
                     startOtpCooldown(data.cooldown_seconds || 60);
                     showToast("Reset code request processed.");
@@ -5575,9 +5585,9 @@
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ email, password, full_name: fullName || null })
                     });
-                    const data = await res.json().catch(() => ({}));
+                    const data = await readApiPayload(res, "Could not send verification code.");
                     if (!res.ok) {
-                        throw new Error(extractApiError(data, "Could not send verification code."));
+                        throw new Error(extractApiError(data, "Could not send verification code.", res.status, "/api/auth/signup/request-otp"));
                     }
                     pendingOtpEmail = email;
                     setAuthFlowMode("signup-otp", `We sent a 6-digit verification code to ${email}. Enter it below within 10 minutes.`);
@@ -5593,9 +5603,9 @@
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ email: pendingOtpEmail, otp_code: otpCode })
                     });
-                    const data = await res.json().catch(() => ({}));
+                    const data = await readApiPayload(res, "Verification failed.");
                     if (!res.ok) {
-                        throw new Error(extractApiError(data, "Verification failed."));
+                        throw new Error(extractApiError(data, "Verification failed.", res.status, "/api/auth/signup/verify-otp"));
                     }
                     await completeAuthenticatedLogin(data, `Welcome, ${data.user.full_name || data.user.email}!`);
                     return;
@@ -5608,9 +5618,9 @@
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ email })
                     });
-                    const data = await res.json().catch(() => ({}));
+                    const data = await readApiPayload(res, "Unable to process reset request.");
                     if (!res.ok) {
-                        throw new Error(extractApiError(data, "Unable to process reset request."));
+                        throw new Error(extractApiError(data, "Unable to process reset request.", res.status, "/api/auth/forgot-password"));
                     }
                     pendingOtpEmail = email;
                     setAuthFlowMode("forgot-otp", extractApiError(data, `If an account exists for ${email}, enter the 6-digit reset code.`));
@@ -5626,9 +5636,9 @@
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ email: pendingOtpEmail, otp_code: otpCode })
                     });
-                    const data = await res.json().catch(() => ({}));
+                    const data = await readApiPayload(res, "Invalid or expired reset code.");
                     if (!res.ok) {
-                        throw new Error(extractApiError(data, "Invalid or expired reset code."));
+                        throw new Error(extractApiError(data, "Invalid or expired reset code.", res.status, "/api/auth/verify-reset-otp"));
                     }
                     pendingResetToken = data.reset_token;
                     setAuthFlowMode("forgot-newpass");
@@ -5642,9 +5652,9 @@
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ reset_token: pendingResetToken, new_password: password })
                     });
-                    const data = await res.json().catch(() => ({}));
+                    const data = await readApiPayload(res, "Could not update password.");
                     if (!res.ok) {
-                        throw new Error(extractApiError(data, "Could not update password."));
+                        throw new Error(extractApiError(data, "Could not update password.", res.status, "/api/auth/reset-password"));
                     }
                     pendingResetToken = "";
                     await completeAuthenticatedLogin(data, "Password updated and signed in.");
@@ -5658,10 +5668,10 @@
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ email, password })
                 });
-                const data = await res.json().catch(() => ({}));
+                const data = await readApiPayload(res, "Authentication failed.");
                 if (!res.ok) {
                     passInp?.focus();
-                    throw new Error(extractApiError(data, "Authentication failed."));
+                    throw new Error(extractApiError(data, "Authentication failed.", res.status, "/api/auth/signin"));
                 }
                 await completeAuthenticatedLogin(data);
             } catch (err) {
@@ -6066,9 +6076,9 @@
                         description: "Starter onboarding form with smart fields, validations, and conditional logic."
                     })
                 });
-                const createdForm = await formRes.json();
+                const createdForm = await readApiPayload(formRes, "Could not create starter form.");
                 if (!formRes.ok) {
-                    throw new Error(extractApiError(createdForm, "Could not create starter form."));
+                    throw new Error(extractApiError(createdForm, "Could not create starter form.", formRes.status, "/api/v1/forms"));
                 }
 
                 const starterFields = [
@@ -6097,9 +6107,9 @@
                         headers,
                         body: JSON.stringify(fld)
                     });
-                    const fldData = await fldRes.json();
+                    const fldData = await readApiPayload(fldRes, "Could not add starter question.");
                     if (!fldRes.ok) {
-                        throw new Error(extractApiError(fldData, "Could not add starter question."));
+                        throw new Error(extractApiError(fldData, "Could not add starter question.", fldRes.status, `/api/v1/forms/${createdForm.id}/fields`));
                     }
                     createdFields.push(fldData);
                 }
@@ -9099,7 +9109,7 @@
                 finishUpload();
                 if (progressWrap) progressWrap.style.display = 'none';
                 if (errDiv) {
-                    errDiv.textContent = err.detail || err.message || "File upload failed.";
+                    errDiv.textContent = extractApiError(err, "File upload failed.", null, "/api/v1/upload");
                     errDiv.style.display = 'block';
                 }
             }

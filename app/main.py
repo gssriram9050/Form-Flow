@@ -375,6 +375,11 @@ async def serve_config_js(request: Request) -> Response:
     return await _fetch_static_asset(request, "/config.js")
 
 
+@app.get("/wakeup.js", include_in_schema=False)
+async def serve_wakeup_js(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/wakeup.js")
+
+
 @app.get("/privacy", include_in_schema=False)
 async def serve_privacy_policy(request: Request) -> Response:
     if _should_redirect_to_external_frontend(request):

@@ -9,6 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <script src="/config.js"></script>
+    <script src="/wakeup.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
     <style>
         :root {
@@ -3257,11 +3258,6 @@
 
                 <div class="auth-form-error" id="auth-form-error"></div>
 
-                <div id="cold-start-banner" style="display: none; margin: 0.5rem 0 0.75rem; padding: 0.75rem 0.9rem; border-radius: 10px; border: 1px solid rgba(56, 189, 248, 0.32); background: rgba(56, 189, 248, 0.08); color: #E2E8F0; font-size: 0.84rem; align-items: center; justify-content: space-between; gap: 0.75rem;">
-                    <span id="cold-start-banner-text">Server is waking up... This may take up to a minute.</span>
-                    <button type="button" class="btn btn-secondary btn-sm" id="btn-auth-wake-retry" onclick="retryColdStartWake()">Retry</button>
-                </div>
-
                 <button type="submit" class="btn btn-primary" id="btn-submit-auth" style="width: 100%; margin-top: 0.5rem;">
                     Create Account
                 </button>
@@ -4616,61 +4612,11 @@
             };
         }
 
-        let coldStartWakeTimer = null;
-
-        function setColdStartBanner(visible, message) {
-            const banner = document.getElementById("cold-start-banner");
-            const txt = document.getElementById("cold-start-banner-text");
-            if (!banner) return;
-            if (visible) {
-                if (txt && message) txt.textContent = message;
-                banner.style.display = "flex";
-            } else {
-                banner.style.display = "none";
-            }
-        }
-
-        async function pingHealthEndpointOnce() {
-            try {
-                const res = await fetch(apiUrl("/api/v1/health"), { cache: "no-store" });
-                if (!res.ok) return false;
-                const data = await res.json().catch(() => null);
-                return Boolean(data && data.status === "healthy");
-            } catch (_) {
-                return false;
-            }
-        }
-
-        async function waitForBackendWake(maxWaitMs = 85000) {
-            const deadline = Date.now() + maxWaitMs;
-            while (Date.now() < deadline) {
-                const ok = await pingHealthEndpointOnce();
-                if (ok) return true;
-                await new Promise((r) => {
-                    coldStartWakeTimer = setTimeout(r, 4000);
-                });
-            }
-            return false;
-        }
-
-        async function retryColdStartWake() {
-            const btn = document.getElementById("btn-auth-wake-retry");
-            if (btn) { btn.disabled = true; btn.textContent = "Checking..."; }
-            setColdStartBanner(true, "Checking server availability...");
-            const ok = await pingHealthEndpointOnce();
-            if (btn) { btn.disabled = false; btn.textContent = "Retry"; }
-            if (ok) {
-                setColdStartBanner(false);
-                await checkAuthAndInitialize(false);
-            } else {
-                setColdStartBanner(true, "Server is still waking up (~75\u201390s on cold start). Click Retry in a few seconds.");
-            }
-        }
-
         async function retryPublicColdStart() {
             if (!currentPublicSlug) return;
             const btn = document.getElementById("btn-public-retry");
             if (btn) { btn.disabled = true; btn.textContent = "Retrying..."; }
+            await window.FormFlowWakeup?.ensureAwake?.({ silentIfFast: false, force: true });
             await loadPublicForm(currentPublicSlug);
             if (btn) { btn.disabled = false; btn.textContent = "Retry Connection"; }
         }
@@ -5249,19 +5195,7 @@
                         }
                         showToast(oauthError, "error");
                     }
-                } else if (isTransientServerWakeStatus(res.status)) {
-                    showAuthView(initialAuthMode);
-                    setColdStartBanner(true, `Backend server is waking up (HTTP ${res.status} at /api/auth/me, ${formatErrorTimestamp()})...`);
-                    if (allowColdStartRetry) {
-                        const woke = await waitForBackendWake(85000);
-                        if (woke) {
-                            await checkAuthAndInitialize(false);
-                            return;
-                        }
-                    }
-                    setColdStartBanner(true, `Server is still starting up (HTTP ${res.status} at /api/auth/me). Click Retry to reconnect.`);
                 } else {
-                    setColdStartBanner(false);
                     const errPayload = await readApiPayload(res, "Unable to verify session.");
                     const errMsg = extractApiError(errPayload, "Unable to verify session.", res.status, "/api/auth/me");
                     showAuthView(initialAuthMode);
@@ -5275,20 +5209,6 @@
             } catch (err) {
                 console.error("Auth check failed:", err);
                 showAuthView(initialAuthMode);
-                if (err && err.isNetworkError && allowColdStartRetry) {
-                    const healthProbe = await pingHealthEndpointOnce();
-                    if (healthProbe) {
-                        await checkAuthAndInitialize(false);
-                        return;
-                    }
-                    setColdStartBanner(true, `Waking up backend server (/api/auth/me unreachable at ${formatErrorTimestamp()})...`);
-                    const woke = await waitForBackendWake(85000);
-                    if (woke) {
-                        await checkAuthAndInitialize(false);
-                        return;
-                    }
-                }
-                setColdStartBanner(false);
                 const errText = (err && err.message) || `Unable to reach /api/auth/me (${formatErrorTimestamp()}).`;
                 const banner = document.getElementById("auth-form-error");
                 if (banner) {
@@ -8155,7 +8075,7 @@
 
         let currentPublicFormData = null;
 
-        async function loadPublicForm(slug, allowColdStartRetry = true) {
+        async function loadPublicForm(slug) {
             document.getElementById("public-error-card").style.display = "none";
             document.getElementById("public-form-card").style.display = "none";
             document.getElementById("public-success-card").style.display = "none";
@@ -8164,20 +8084,9 @@
             try {
                 const res = await fetch(`${API_BASE}/public/${slug}`);
                 if (!res.ok) {
-                    if (isTransientServerWakeStatus(res.status)) {
-                        showPublicErrorState(res.status, `Backend server is waking up (HTTP ${res.status} at /api/v1/public/${slug}, ${formatErrorTimestamp()}). Please wait...`, true);
-                        if (allowColdStartRetry) {
-                            const woke = await waitForBackendWake(85000);
-                            if (woke) {
-                                await loadPublicForm(slug, false);
-                                return;
-                            }
-                        }
-                        showPublicErrorState(res.status, `Server is still starting up (HTTP ${res.status} at /api/v1/public/${slug}). Click Retry Connection to load this form.`, true);
-                        return;
-                    }
                     const errData = await readApiPayload(res, "Unable to load form.");
-                    showPublicErrorState(res.status, extractApiError(errData, null, res.status, `/api/v1/public/${slug}`), false);
+                    const isTransient = isTransientServerWakeStatus(res.status);
+                    showPublicErrorState(res.status, extractApiError(errData, null, res.status, `/api/v1/public/${slug}`), isTransient);
                     return;
                 }
 
@@ -8194,15 +8103,7 @@
                     }
                 } catch (_) {}
             } catch (err) {
-                if (err && err.isNetworkError && allowColdStartRetry) {
-                    showPublicErrorState(503, `Waking up backend server (/api/v1/public/${slug} unreachable at ${formatErrorTimestamp()})...`, true);
-                    const woke = await waitForBackendWake(85000);
-                    if (woke) {
-                        await loadPublicForm(slug, false);
-                        return;
-                    }
-                }
-                showPublicErrorState(500, (err && err.message) || `Unable to reach the server (${formatErrorTimestamp()}). Click Retry Connection to try again.`, true);
+                showPublicErrorState(503, (err && err.message) || `Unable to reach the server (${formatErrorTimestamp()}). Click Retry Connection to try again.`, true);
             }
         }
 
@@ -8377,6 +8278,137 @@
             }
         }
 
+        function getPublicDraftMeta(formData = currentPublicFormData) {
+            if (!formData) return { slug: currentPublicSlug, version: 1 };
+            const slug = currentPublicSlug || formData.shareable_slug;
+            const version = formData.version_number !== undefined && formData.version_number !== null
+                ? formData.version_number
+                : 1;
+            return { slug, version };
+        }
+
+        function savePublicFormDraft() {
+            if (!currentPublicFormData || !window.FormFlowWakeup?.saveDraft) return;
+            const { slug, version } = getPublicDraftMeta(currentPublicFormData);
+            if (!slug) return;
+            const formEl = document.getElementById("public-form-element");
+            if (!formEl) return;
+
+            const answers = {};
+            for (const f of (currentPublicFormData.fields || [])) {
+                if (f.field_type === "file_upload") {
+                    const hiddenFile = document.getElementById(`file-path-val-${f.id}`);
+                    if (hiddenFile && hiddenFile.value) {
+                        answers[f.id] = {
+                            file_path: hiddenFile.value,
+                            id: hiddenFile.getAttribute("data-file-id") || "",
+                            name: hiddenFile.getAttribute("data-file-name") || "Uploaded file",
+                            size: Number(hiddenFile.getAttribute("data-file-size") || 0)
+                        };
+                    }
+                } else {
+                    const val = getPublicFieldValue(f.id, f.field_type);
+                    const hasVal = Array.isArray(val)
+                        ? val.length > 0
+                        : (val !== null && val !== undefined && String(val) !== "");
+                    if (hasVal) {
+                        answers[f.id] = val;
+                    }
+                }
+            }
+
+            if (Object.keys(answers).length === 0) {
+                window.FormFlowWakeup?.clearDraft?.(slug, version);
+            } else {
+                window.FormFlowWakeup.saveDraft(slug, version, answers);
+            }
+        }
+
+        function restorePublicFormDraft(formData) {
+            if (!formData || !window.FormFlowWakeup?.loadDraft) return;
+            const { slug, version } = getPublicDraftMeta(formData);
+            if (!slug) return;
+            const draft = window.FormFlowWakeup.loadDraft(slug, version);
+            if (!draft || !draft.answers) return;
+
+            const formEl = document.getElementById("public-form-element");
+            if (!formEl) return;
+            let restoredCount = 0;
+
+            for (const f of (formData.fields || [])) {
+                if (!Object.prototype.hasOwnProperty.call(draft.answers, f.id)) continue;
+                const val = draft.answers[f.id];
+
+                if (f.field_type === "file_upload") {
+                    if (val && typeof val === "object" && val.file_path) {
+                        const hiddenInput = document.getElementById(`file-path-val-${f.id}`);
+                        const successBadge = document.getElementById(`file-success-badge-${f.id}`);
+                        const badgeText = document.getElementById(`file-badge-text-${f.id}`);
+                        if (hiddenInput) {
+                            hiddenInput.value = val.file_path;
+                            if (val.id) hiddenInput.setAttribute("data-file-id", val.id);
+                            if (val.name) hiddenInput.setAttribute("data-file-name", val.name);
+                            if (val.size) hiddenInput.setAttribute("data-file-size", String(val.size));
+                        }
+                        if (successBadge && badgeText) {
+                            const sizeMB = ((Number(val.size) || 0) / (1024 * 1024)).toFixed(2);
+                            badgeText.textContent = val.size ? `${val.name || "Uploaded file"} (${sizeMB} MB)` : (val.name || "Uploaded file");
+                            successBadge.style.display = "flex";
+                        }
+                        restoredCount += 1;
+                    }
+                    continue;
+                }
+
+                if (f.field_type === "multi_checkbox" && Array.isArray(val)) {
+                    const wanted = new Set(val.map(String));
+                    formEl.querySelectorAll(`input[type="checkbox"][data-fid="${f.id}"]`).forEach(cb => {
+                        cb.checked = wanted.has(cb.value);
+                    });
+                    restoredCount += 1;
+                    continue;
+                }
+
+                if (f.field_type === "radio") {
+                    const radio = formEl.querySelector(`input[type="radio"][data-fid="${f.id}"][value="${CSS.escape(String(val))}"]`);
+                    if (radio) {
+                        radio.checked = true;
+                        restoredCount += 1;
+                    }
+                    continue;
+                }
+
+                if (f.field_type === "rating") {
+                    const inp = document.getElementById(`rating-input-${f.id}`);
+                    if (inp) {
+                        inp.value = String(val);
+                        syncRatingVisual(f.id);
+                        restoredCount += 1;
+                    }
+                    continue;
+                }
+
+                const inp = formEl.querySelector(`input[data-fid="${f.id}"], select[data-fid="${f.id}"], textarea[data-fid="${f.id}"]`);
+                if (inp && val !== null && val !== undefined) {
+                    inp.value = String(val);
+                    syncControlVisualState(inp);
+                    restoredCount += 1;
+                }
+            }
+
+            if (restoredCount > 0) {
+                evaluatePublicConditionalRules();
+            }
+        }
+
+        function clearPublicFormDraft() {
+            if (!currentPublicFormData || !window.FormFlowWakeup?.clearDraft) return;
+            const { slug, version } = getPublicDraftMeta(currentPublicFormData);
+            if (slug) {
+                window.FormFlowWakeup.clearDraft(slug, version);
+            }
+        }
+
         function handlePublicFieldInput(event) {
             const fid = event.target ? event.target.getAttribute("data-fid") : null;
             if (fid && event.target.type !== "file") {
@@ -8391,6 +8423,7 @@
                 }
             }
             evaluatePublicConditionalRules();
+            savePublicFormDraft();
         }
 
         function evaluatePublicConditionalRules() {
@@ -8657,8 +8690,9 @@
                 }
             });
 
-            // Run initial conditional evaluation
+            // Run initial conditional evaluation and restore any local draft for this form version
             evaluatePublicConditionalRules();
+            restorePublicFormDraft(data);
         }
 
         const activeFileUploads = new Set();
@@ -8800,6 +8834,7 @@
             const submitBtn = document.getElementById("btn-submit-response");
             submitBtn.disabled = true;
             submitBtn.textContent = "Submitting Response...";
+            window.FormFlowWakeup?.beginBusy?.("public-submit");
 
             try {
                 // Re-evaluate rules to ensure hidden fields are excluded
@@ -8893,10 +8928,12 @@
                 } else {
                     document.getElementById("success-completion-time-wrap").style.display = "none";
                 }
+                clearPublicFormDraft();
                 showToast("Form submitted successfully!");
             } catch (err) {
                 showToast(err.message, "error");
             } finally {
+                window.FormFlowWakeup?.endBusy?.("public-submit");
                 submitBtn.disabled = false;
                 submitBtn.textContent = "Submit Response";
             }
@@ -8978,6 +9015,9 @@
             }
 
             try {
+                if (window.FormFlowWakeup && !window.FormFlowWakeup.isAwake()) {
+                    await window.FormFlowWakeup.ensureAwake({ silentIfFast: false });
+                }
                 const xhr = new XMLHttpRequest();
                 xhr.open("POST", `${API_BASE}/upload`, true);
                 xhr.withCredentials = true;
@@ -9025,6 +9065,7 @@
                             hiddenInput.setAttribute("data-file-size", String(file.size || resData.file_size || 0));
                         }
                         evaluatePublicConditionalRules();
+                        savePublicFormDraft();
                     } else {
                         const errRes = parseSafeJsonPayload(xhr.status, xhr.responseText, "/api/v1/upload", xhrCt);
                         const msg = extractApiError(errRes, "File upload failed.", xhr.status, "/api/v1/upload");
@@ -9084,6 +9125,7 @@
             const successBadge = document.getElementById(`file-success-badge-${fieldId}`);
             if (successBadge) successBadge.style.display = 'none';
             evaluatePublicConditionalRules();
+            savePublicFormDraft();
         }
 
         function copyResponseId() {
@@ -9095,6 +9137,7 @@
         }
 
         async function resetPublicForm() {
+            clearPublicFormDraft();
             document.getElementById("public-success-card").style.display = "none";
             if (currentPublicFormData) {
                 renderPublicFormUI(currentPublicFormData);

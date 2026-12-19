@@ -1,36 +1,47 @@
 """
-Main Application Entry Point.
+Main Application Entry Point (Render FastAPI + Neon PostgreSQL).
 
-Initializes the FastAPI application, registers middleware (CORS), sets up lifecycle handlers,
-mounts API routers, and defines the root welcoming endpoint.
+Initializes the FastAPI application, manages the asyncpg connection pool,
+enforces CORS and security headers, disables public interactive docs, and
+mounts API routers plus local static frontend fallbacks.
 """
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncGenerator
 from urllib.parse import urlsplit
-from fastapi import FastAPI, Request, Response
+
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from app.core.config import settings
-from app.core.errors import AppAPIError, app_error_response
-from app.core.runtime_env import reset_request_env, set_request_env
+
 from app.api.v1.api import api_router
 from app.api.v1.endpoints import auth as auth_endpoints
+from app.core.config import settings
+from app.core.errors import AppAPIError, app_error_response
+from app.db.postgres import PostgresDatabase, create_postgres_pool
 
 logger = logging.getLogger("formflow")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """Application lifespan manager for startup and shutdown logging."""
+    """Application lifespan manager for asyncpg pool setup and shutdown."""
     logger.info("Starting %s (v%s) in %s mode", settings.APP_NAME, settings.APP_VERSION, settings.APP_ENV)
-    logger.info("Database target: Cloudflare D1 (%s)", settings.DATABASE_NAME)
-    yield
-    logger.info("Shutting down %s cleanly", settings.APP_NAME)
+    pool = None
+    if settings.DATABASE_RUNTIME_URL:
+        pool = await create_postgres_pool(settings.DATABASE_RUNTIME_URL)
+        logger.info("Database target: Neon PostgreSQL (%s)", settings.DATABASE_NAME)
+    app.state.db_pool = pool
+    try:
+        yield
+    finally:
+        if pool is not None:
+            await pool.close()
+        app.state.db_pool = None
+        logger.info("Shutting down %s cleanly", settings.APP_NAME)
 
 
-# Create FastAPI application instance (public interactive docs disabled in production)
 app = FastAPI(
     title="FormFlow",
     version=settings.APP_VERSION,
@@ -38,7 +49,7 @@ app = FastAPI(
     openapi_url=None,
     docs_url=None,
     redoc_url=None,
-    lifespan=lifespan
+    lifespan=lifespan,
 )
 
 
@@ -93,34 +104,43 @@ async def handle_app_api_error(request: Request, exc: AppAPIError) -> JSONRespon
 
 
 def _get_allowed_origins() -> set[str]:
-    base = settings.APP_BASE_URL
-    parsed = urlsplit(base)
     allowed: set[str] = set()
-    if parsed.scheme and parsed.netloc:
-        allowed.add(f"{parsed.scheme}://{parsed.netloc}")
-    if parsed.hostname in ("127.0.0.1", "localhost"):
+    for raw_url in (settings.APP_BASE_URL, settings.APP_FRONTEND_ORIGIN, *settings.CORS_ALLOWED_ORIGINS):
+        parsed = urlsplit(raw_url)
+        if parsed.scheme and parsed.netloc:
+            allowed.add(f"{parsed.scheme}://{parsed.netloc}")
+    base_host = urlsplit(settings.APP_BASE_URL).hostname
+    fe_host = urlsplit(settings.APP_FRONTEND_ORIGIN).hostname
+    if base_host in ("127.0.0.1", "localhost") or fe_host in ("127.0.0.1", "localhost"):
         allowed.update(
             {
-                "http://127.0.0.1:8787",
-                "http://localhost:8787",
+                "http://127.0.0.1:5500",
+                "http://localhost:5500",
                 "http://127.0.0.1:8000",
                 "http://localhost:8000",
+                "http://127.0.0.1:3000",
+                "http://localhost:3000",
+                "http://127.0.0.1:8787",
+                "http://localhost:8787",
             }
         )
     return allowed
 
 
 def _security_csp_for_path(path: str) -> str:
+    extra_origins = " ".join(sorted(_get_allowed_origins()))
+    connect_sources = f"'self' {extra_origins}".strip()
+    form_sources = f"'self' {extra_origins}".strip()
     return (
         "default-src 'self'; "
         "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com data:; "
         "img-src 'self' data: blob: https:; "
-        "connect-src 'self'; "
+        f"connect-src {connect_sources}; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "
-        "form-action 'self'"
+        f"form-action {form_sources}"
     )
 
 
@@ -208,7 +228,6 @@ class SecurityAndCORSMiddleware:
         normalized_path = path.rstrip("/") or "/"
         query_bytes = scope.get("query_string") or b""
 
-        # Safe fallback when Google OAuth callback is visited manually with zero query params
         if (
             method in ("GET", "HEAD")
             and normalized_path
@@ -219,11 +238,10 @@ class SecurityAndCORSMiddleware:
             )
             and not query_bytes
         ):
-            redirect_resp = RedirectResponse(url="/", status_code=302)
+            redirect_resp = RedirectResponse(url=settings.APP_FRONTEND_ORIGIN or "/", status_code=302)
             await redirect_resp(scope, receive, send_with_security_headers)
             return
 
-        # Return branded 404 HTML instead of raw JSON on direct browser tab visits to API routes
         is_oauth_route = normalized_path in (
             "/api/auth/google",
             "/api/v1/auth/google",
@@ -235,6 +253,9 @@ class SecurityAndCORSMiddleware:
         is_signed_download = (
             normalized_path in ("/api/v1/download", "/api/download", "/download")
             and b"token=" in query_bytes
+        )
+        is_avatar_route = normalized_path.startswith("/api/auth/avatar/") or normalized_path.startswith(
+            "/api/v1/auth/avatar/"
         )
         is_api_route = (
             normalized_path == "/api"
@@ -250,6 +271,7 @@ class SecurityAndCORSMiddleware:
             and is_api_route
             and not is_oauth_route
             and not is_signed_download
+            and not is_avatar_route
             and _is_direct_browser_document_request(req_headers)
         ):
             resp_404 = await _render_404_response(Request(scope, receive), force_html=True)
@@ -259,26 +281,7 @@ class SecurityAndCORSMiddleware:
         await self.app(scope, receive, send_with_security_headers)
 
 
-class WorkerEnvMiddleware:
-    """Pure ASGI middleware that binds request.scope['env'] per request without BaseHTTPMiddleware overhead."""
-
-    def __init__(self, app):
-        self.app = app
-
-    async def __call__(self, scope, receive, send):
-        if scope.get("type") in ("http", "websocket"):
-            token = set_request_env(scope.get("env"))
-            try:
-                await self.app(scope, receive, send)
-            finally:
-                reset_request_env(token)
-        else:
-            await self.app(scope, receive, send)
-
-
 app.add_middleware(SecurityAndCORSMiddleware)
-app.add_middleware(WorkerEnvMiddleware)
-
 
 _FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
@@ -287,6 +290,8 @@ def _guess_static_media_type(clean_path: str) -> str:
     lower = clean_path.lower()
     if lower == "/" or lower.endswith(".html"):
         return "text/html; charset=utf-8"
+    if lower.endswith(".js"):
+        return "application/javascript; charset=utf-8"
     if lower.endswith(".png"):
         return "image/png"
     if lower.endswith(".svg"):
@@ -297,65 +302,34 @@ def _guess_static_media_type(clean_path: str) -> str:
 
 
 async def _fetch_static_asset(request: Request, asset_path: str) -> Response:
-    clean_path = "/" if asset_path in ("", "/", "/index.html") else (
+    clean_path = "/" if asset_path in ("", "/") else (
         asset_path if asset_path.startswith("/") else f"/{asset_path}"
     )
-    env = request.scope.get("env")
-    assets = getattr(env, "ASSETS", None) if env is not None else None
-    if assets is None:
-        rel_name = "index.html" if clean_path == "/" else clean_path.lstrip("/")
-        try:
-            candidate = (_FRONTEND_DIR / rel_name).resolve()
-            frontend_root = _FRONTEND_DIR.resolve()
-            if frontend_root not in candidate.parents and candidate != frontend_root:
-                return Response(content="Not found.", status_code=404)
-            if not candidate.is_file():
-                return Response(content="Not found.", status_code=404)
-            return Response(
-                content=candidate.read_bytes(),
-                status_code=200,
-                media_type=_guess_static_media_type(clean_path),
-            )
-        except Exception:
-            return Response(content="Static assets binding unavailable.", status_code=503)
-
-    base_origin = f"{request.url.scheme or 'https'}://{request.url.netloc or 'assets.local'}"
-    resp = await assets.fetch(f"{base_origin}{clean_path}")
-    for _ in range(3):
-        if int(resp.status) not in (301, 302, 307, 308):
-            break
-        loc = resp.headers.get("location")
-        if not loc or type(loc).__name__ in ("JsNull", "JsUndefined"):
-            break
-        loc_str = str(loc)
-        next_url = loc_str if loc_str.startswith("http") else f"{base_origin}{loc_str}"
-        resp = await assets.fetch(next_url)
-
-    arr_buf = await resp.arrayBuffer()
-    if isinstance(arr_buf, (bytes, bytearray)):
-        body = bytes(arr_buf)
-    elif hasattr(arr_buf, "to_bytes"):
-        body = arr_buf.to_bytes()
-    else:
-        import js
-
-        body = bytes(js.Uint8Array.new(arr_buf).to_py())
-
-    ct_raw = resp.headers.get("content-type")
-    content_type = (
-        None
-        if (ct_raw is None or type(ct_raw).__name__ in ("JsNull", "JsUndefined"))
-        else str(ct_raw)
-    )
-    if not content_type:
-        content_type = _guess_static_media_type(clean_path)
-
-    return Response(content=body, status_code=int(resp.status), media_type=content_type)
+    rel_name = "index.html" if clean_path == "/" else clean_path.lstrip("/")
+    try:
+        candidate = (_FRONTEND_DIR / rel_name).resolve()
+        frontend_root = _FRONTEND_DIR.resolve()
+        if frontend_root not in candidate.parents and candidate != frontend_root:
+            return Response(content="Not found.", status_code=404)
+        if not candidate.is_file():
+            return Response(content="Not found.", status_code=404)
+        return Response(
+            content=candidate.read_bytes(),
+            status_code=200,
+            media_type=_guess_static_media_type(clean_path),
+        )
+    except Exception:
+        return Response(content="Static assets unavailable.", status_code=503)
 
 
 @app.get("/", include_in_schema=False)
 async def serve_public_home(request: Request) -> Response:
-    return await _fetch_static_asset(request, "/home.html")
+    return await _fetch_static_asset(request, "/index.html")
+
+
+@app.get("/config.js", include_in_schema=False)
+async def serve_config_js(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/config.js")
 
 
 @app.get("/privacy", include_in_schema=False)
@@ -383,9 +357,14 @@ async def serve_logo_png(request: Request) -> Response:
     return await _fetch_static_asset(request, "/logo.png")
 
 
+@app.get("/logo.svg", include_in_schema=False)
+async def serve_logo_svg(request: Request) -> Response:
+    return await _fetch_static_asset(request, "/logo.svg")
+
+
 @app.get("/login", include_in_schema=False)
 async def serve_login_page(request: Request) -> Response:
-    return await _fetch_static_asset(request, "/")
+    return await _fetch_static_asset(request, "/app.html")
 
 
 @app.get("/login/", include_in_schema=False)
@@ -396,7 +375,7 @@ async def redirect_login_trailing_slash(request: Request) -> RedirectResponse:
 
 @app.get("/app", include_in_schema=False)
 async def serve_app_root(request: Request) -> Response:
-    return await _fetch_static_asset(request, "/")
+    return await _fetch_static_asset(request, "/app.html")
 
 
 @app.get("/app/", include_in_schema=False)
@@ -424,6 +403,7 @@ async def serve_app_asset(asset_path: str, request: Request) -> Response:
 @app.get("/home.html", include_in_schema=False)
 @app.get("/index", include_in_schema=False)
 @app.get("/index.html", include_in_schema=False)
+@app.get("/app.html", include_in_schema=False)
 @app.get("/404", include_in_schema=False)
 @app.get("/404.html", include_in_schema=False)
 async def restrict_internal_routes(request: Request) -> Response:
@@ -444,13 +424,14 @@ async def serve_public_form_page(slug: str, request: Request):
     """Serve the public form page for direct clean URLs, or JSON schema if requested by API clients."""
     accept = request.headers.get("accept", "")
     if "text/html" not in accept and "application/json" in accept:
-        from app.db.d1 import D1Database
         from app.services.form_service import form_service
 
-        env = request.scope.get("env")
-        return await form_service.get_public_form_by_slug(D1Database(env.DB), slug)
+        pool = getattr(request.app.state, "db_pool", None)
+        if pool is None:
+            raise HTTPException(status_code=503, detail="Database connection pool is unavailable.")
+        return await form_service.get_public_form_by_slug(PostgresDatabase(pool), slug)
 
-    return await _fetch_static_asset(request, "/")
+    return await _fetch_static_asset(request, "/app.html")
 
 
 # Mount API v1 router under /api/v1, /api/auth for clean auth paths, and root fallback
@@ -459,20 +440,17 @@ app.include_router(auth_endpoints.router, prefix="/api", include_in_schema=False
 app.include_router(api_router, prefix="", include_in_schema=False)
 
 
-
 @app.get("/api/info", tags=["Root"])
 def root_status():
-    """
-    Root status endpoint providing welcome metadata and fast navigation links.
-    """
+    """Root status endpoint providing welcome metadata and fast navigation links."""
     return {
         "project": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "environment": settings.APP_ENV,
         "status": "online",
-        "web_application": "/app",
+        "web_application": settings.APP_FRONTEND_URL,
         "health_checks": {
             "app_health": f"{settings.API_V1_STR}/health",
-            "db_health": f"{settings.API_V1_STR}/health/db"
-        }
+            "db_health": f"{settings.API_V1_STR}/health/db",
+        },
     }

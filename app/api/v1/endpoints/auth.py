@@ -6,10 +6,9 @@ import re
 import secrets
 from types import SimpleNamespace
 from typing import Optional, Tuple
-from urllib import error as urllib_error
 from urllib import parse as urllib_parse
-from urllib import request as urllib_request
 
+import httpx
 from fastapi import APIRouter, File, Request, Response, UploadFile, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
@@ -17,7 +16,6 @@ from pydantic import BaseModel, EmailStr, Field
 from app.api.deps import CurrentUser, DatabaseSession
 from app.core.config import settings
 from app.core.errors import AppAPIError
-from app.core.kv import kv_delete_key, kv_get_bytes, kv_put_bytes
 from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.core.security import (
     clear_oauth_cookie,
@@ -29,7 +27,13 @@ from app.core.security import (
     set_oauth_cookie,
     set_session_cookie,
 )
-from app.db.d1 import D1Database
+from app.core.storage import (
+    is_storage_configured,
+    storage_delete_key,
+    storage_get_bytes,
+    storage_put_bytes,
+)
+from app.db.postgres import PostgresDatabase
 from app.schemas.token import Token
 from app.schemas.user import UserCreate, UserLogin, UserResponse
 from app.services.auth_service import auth_service
@@ -67,6 +71,10 @@ class ProfileUpdateRequest(BaseModel):
     full_name: str = Field(..., min_length=1, max_length=80)
 
 
+class GoogleOAuthExchangeRequest(BaseModel):
+    oauth_code: str = Field(..., min_length=10, max_length=256)
+
+
 async def _http_call(
     url: str,
     method: str = "GET",
@@ -74,22 +82,14 @@ async def _http_call(
     body: Optional[str] = None,
 ):
     req_headers = dict(headers or {})
-    try:
-        from workers import fetch as worker_fetch
-
-        kwargs = {"method": method, "headers": req_headers}
-        if body is not None:
-            kwargs["body"] = body
-        resp = await worker_fetch(url, **kwargs)
-        return int(resp.status), await resp.text()
-    except ImportError:
-        data_bytes = body.encode("utf-8") if body is not None else None
-        req = urllib_request.Request(url, data=data_bytes, headers=req_headers, method=method)
-        try:
-            with urllib_request.urlopen(req, timeout=15) as r:
-                return int(r.status), r.read().decode("utf-8", errors="replace")
-        except urllib_error.HTTPError as e:
-            return int(e.code), e.read().decode("utf-8", errors="replace")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.request(
+            method=method,
+            url=url,
+            headers=req_headers,
+            content=body.encode("utf-8") if body is not None else None,
+        )
+        return int(resp.status_code), resp.text
 
 
 @router.post(
@@ -115,7 +115,7 @@ async def signup(user_in: UserCreate) -> UserResponse:
 async def request_signup_otp(
     payload: SignupOTPRequest,
     request: Request,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
 ) -> dict:
     email_cfg = EmailRuntimeConfig.from_settings()
     await auth_service.request_signup_otp(
@@ -142,7 +142,7 @@ async def verify_signup_otp(
     payload: SignupOTPVerify,
     request: Request,
     response: Response,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
 ) -> dict:
     email_cfg = EmailRuntimeConfig.from_settings()
     access_token, user = await auth_service.verify_signup_otp(
@@ -169,7 +169,7 @@ async def verify_signup_otp(
 async def forgot_password(
     payload: ForgotPasswordRequest,
     request: Request,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
 ) -> dict:
     email_cfg = EmailRuntimeConfig.from_settings()
     await auth_service.request_reset_otp(
@@ -192,7 +192,7 @@ async def forgot_password(
 async def verify_reset_otp(
     payload: VerifyResetOTPRequest,
     request: Request,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
 ) -> dict:
     reset_token = await auth_service.verify_reset_otp(
         db=db,
@@ -215,7 +215,7 @@ async def reset_password(
     payload: ResetPasswordRequest,
     request: Request,
     response: Response,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
 ) -> dict:
     email_cfg = EmailRuntimeConfig.from_settings()
     access_token, user = await auth_service.reset_password(
@@ -249,7 +249,7 @@ async def signin(
     credentials: UserLogin,
     request: Request,
     response: Response,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
 ) -> Token:
     access_token, user = await auth_service.signin(db, credentials, request=request)
     set_session_cookie(response, access_token)
@@ -315,11 +315,12 @@ async def google_login_callback(
     code: Optional[str] = None,
     state: Optional[str] = None,
     error: Optional[str] = None,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
 ) -> RedirectResponse:
+    frontend_app_url = settings.APP_FRONTEND_URL
     if error:
         err_msg = urllib_parse.quote("Google sign-in was cancelled.")
-        resp = RedirectResponse(url=f"/app?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
+        resp = RedirectResponse(url=f"{frontend_app_url}?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
         clear_oauth_cookie(resp)
         return resp
 
@@ -331,11 +332,10 @@ async def google_login_callback(
         or not oauth_payload
         or not constant_time_compare(state, oauth_payload.get("state"))
     ):
-        raise AppAPIError(
-            status_code=400,
-            code="invalid_oauth_state",
-            message="Your Google sign-in session expired or could not be verified. Please try again.",
-        )
+        err_msg = urllib_parse.quote("Your Google sign-in session expired or could not be verified. Please try again.")
+        resp = RedirectResponse(url=f"{frontend_app_url}?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
+        clear_oauth_cookie(resp)
+        return resp
 
     redirect_uri = f"{settings.APP_BASE_URL}/api/auth/google/callback"
     token_body = urllib_parse.urlencode(
@@ -356,7 +356,7 @@ async def google_login_callback(
     )
     if token_status >= 400:
         err_msg = urllib_parse.quote("Google sign-in failed while exchanging authorization code.")
-        resp = RedirectResponse(url=f"/app?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
+        resp = RedirectResponse(url=f"{frontend_app_url}?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
         clear_oauth_cookie(resp)
         return resp
 
@@ -368,7 +368,7 @@ async def google_login_callback(
 
     if not google_access_token:
         err_msg = urllib_parse.quote("Google did not return a valid sign-in token.")
-        resp = RedirectResponse(url=f"/app?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
+        resp = RedirectResponse(url=f"{frontend_app_url}?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
         clear_oauth_cookie(resp)
         return resp
 
@@ -379,7 +379,7 @@ async def google_login_callback(
     )
     if info_status >= 400:
         err_msg = urllib_parse.quote("Could not read your verified Google profile.")
-        resp = RedirectResponse(url=f"/app?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
+        resp = RedirectResponse(url=f"{frontend_app_url}?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
         clear_oauth_cookie(resp)
         return resp
 
@@ -393,7 +393,7 @@ async def google_login_callback(
     email_verified = userinfo.get("email_verified")
     if not google_sub or not email or email_verified not in (True, "true", 1):
         err_msg = urllib_parse.quote("Google account must have a verified email address.")
-        resp = RedirectResponse(url=f"/app?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
+        resp = RedirectResponse(url=f"{frontend_app_url}?auth_error={err_msg}", status_code=status.HTTP_302_FOUND)
         clear_oauth_cookie(resp)
         return resp
 
@@ -403,7 +403,7 @@ async def google_login_callback(
     avatar_url = raw_pic if (raw_pic.startswith("https://") or raw_pic.startswith("http://127.0.0.1")) else None
 
     email_cfg = EmailRuntimeConfig.from_settings()
-    session_token, _ = await auth_service.upsert_google_user(
+    session_token, final_user = await auth_service.upsert_google_user(
         db=db,
         google_sub=google_sub,
         email=email,
@@ -412,11 +412,43 @@ async def google_login_callback(
         email_cfg=email_cfg,
         ip_address=get_client_ip(request),
     )
+    oauth_exchange_code = await auth_service.create_google_exchange_code(
+        db=db,
+        user_id=str(final_user.id),
+        session_version=int(final_user.session_version),
+    )
 
-    resp = RedirectResponse(url="/app", status_code=status.HTTP_302_FOUND)
+    sep = "&" if "?" in frontend_app_url else "?"
+    redirect_target = f"{frontend_app_url}{sep}oauth_code={urllib_parse.quote(oauth_exchange_code)}"
+    resp = RedirectResponse(url=redirect_target, status_code=status.HTTP_302_FOUND)
     clear_oauth_cookie(resp)
     set_session_cookie(resp, session_token)
     return resp
+
+
+@router.post(
+    "/google/exchange",
+    summary="Exchange one-time Google OAuth code for session JWT",
+    include_in_schema=False,
+)
+async def google_login_exchange(
+    payload: GoogleOAuthExchangeRequest,
+    request: Request,
+    response: Response,
+    db: PostgresDatabase = DatabaseSession,
+) -> dict:
+    access_token, user = await auth_service.exchange_google_code(
+        db=db,
+        request=request,
+        oauth_code=payload.oauth_code,
+    )
+    set_session_cookie(response, access_token)
+    return {
+        "ok": True,
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": UserResponse.model_validate(user).model_dump(mode="json"),
+    }
 
 
 MAX_AVATAR_BYTES = 1024 * 1024  # 1 MB
@@ -448,7 +480,7 @@ def detect_avatar_image_magic(data: bytes) -> Optional[Tuple[str, str]]:
 async def upload_avatar(
     request: Request,
     file: UploadFile = File(...),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> dict:
     ok, retry_after = await check_rate_limit(
@@ -483,11 +515,9 @@ async def upload_avatar(
             code="invalid_avatar_format",
             message="Unsupported or invalid image file. Only JPEG, PNG, and WebP images are allowed.",
         )
-    _, ext = detected
+    mime_type, ext = detected
 
-    env = request.scope.get("env")
-    kv_uploads = getattr(env, "UPLOADS", None) if env is not None else None
-    if kv_uploads is None:
+    if not is_storage_configured():
         raise AppAPIError(
             status_code=503,
             code="storage_unavailable",
@@ -496,8 +526,8 @@ async def upload_avatar(
 
     prev_url = getattr(current_user, "avatar_url", None) or ""
     avatar_key = f"{current_user.id}_{secrets.token_hex(8)}.{ext}"
-    kv_key = f"avatar:{avatar_key}"
-    await kv_put_bytes(kv_uploads, kv_key, data)
+    object_key = f"avatars/{avatar_key}"
+    await storage_put_bytes(object_key, data, content_type=mime_type)
 
     new_avatar_url = f"/api/auth/avatar/{avatar_key}"
     updated_user = await auth_service.update_user_avatar(db, current_user.id, new_avatar_url)
@@ -505,7 +535,7 @@ async def upload_avatar(
     if prev_url.startswith("/api/auth/avatar/"):
         old_key = prev_url.rsplit("/", 1)[-1]
         if old_key != avatar_key and _AVATAR_KEY_RE.match(old_key):
-            await kv_delete_key(kv_uploads, f"avatar:{old_key}")
+            await storage_delete_key(f"avatars/{old_key}")
 
     return {
         "ok": True,
@@ -519,18 +549,15 @@ async def upload_avatar(
     summary="Remove profile picture",
 )
 async def delete_avatar(
-    request: Request,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> dict:
-    env = request.scope.get("env")
-    kv_uploads = getattr(env, "UPLOADS", None) if env is not None else None
     prev_url = getattr(current_user, "avatar_url", None) or ""
 
-    if kv_uploads is not None and prev_url.startswith("/api/auth/avatar/"):
+    if is_storage_configured() and prev_url.startswith("/api/auth/avatar/"):
         old_key = prev_url.rsplit("/", 1)[-1]
         if _AVATAR_KEY_RE.match(old_key):
-            await kv_delete_key(kv_uploads, f"avatar:{old_key}")
+            await storage_delete_key(f"avatars/{old_key}")
 
     updated_user = await auth_service.update_user_avatar(db, current_user.id, None)
     return {
@@ -547,21 +574,20 @@ async def delete_avatar(
 )
 async def get_avatar_image(
     avatar_key: str,
-    request: Request,
 ) -> Response:
     if not _AVATAR_KEY_RE.match(avatar_key):
         raise AppAPIError(status_code=404, code="avatar_not_found", message="Avatar not found.")
 
-    env = request.scope.get("env")
-    kv_uploads = getattr(env, "UPLOADS", None) if env is not None else None
-    if kv_uploads is None:
+    if not is_storage_configured():
         raise AppAPIError(
             status_code=503,
             code="storage_unavailable",
             message="Profile photo storage is temporarily unavailable.",
         )
 
-    data = await kv_get_bytes(kv_uploads, f"avatar:{avatar_key}")
+    data = await storage_get_bytes(f"avatars/{avatar_key}")
+    if data is None:
+        data = await storage_get_bytes(f"avatar:{avatar_key}")
     if not data:
         raise AppAPIError(status_code=404, code="avatar_not_found", message="Avatar not found.")
 
@@ -587,7 +613,7 @@ async def get_avatar_image(
 )
 async def update_profile(
     payload: ProfileUpdateRequest,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> dict:
     ok, retry_after = await check_rate_limit(

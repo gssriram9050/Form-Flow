@@ -5,7 +5,7 @@ import uuid
 from typing import Optional, List
 from fastapi import APIRouter, status, Query, Path
 from types import SimpleNamespace
-from app.db.d1 import D1Database
+from app.db.postgres import PostgresDatabase
 
 from app.api.deps import DatabaseSession, CurrentUser
 from app.schemas.form import (
@@ -43,7 +43,7 @@ router = APIRouter(tags=["Form Management & Versioning"])
 )
 async def create_form(
     form_in: FormCreate,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormResponse:
     form = await form_service.create_form(db, form_in, owner_id=current_user.id)
@@ -57,7 +57,7 @@ async def create_form(
     description="Returns all forms owned by the authenticated user with search and status filtering.",
 )
 async def list_forms(
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     search: Optional[str] = Query(None, description="Search term matching title or description"),
     status: Optional[str] = Query(None, description="Filter by status: draft, published, archived"),
     current_user: SimpleNamespace = CurrentUser,
@@ -78,7 +78,7 @@ async def list_forms(
 )
 async def get_form(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormDetailResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -93,7 +93,7 @@ async def get_form(
 async def update_form(
     form_in: FormUpdate,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -108,7 +108,7 @@ async def update_form(
 )
 async def archive_form(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -125,7 +125,7 @@ async def archive_form(
 async def add_field(
     field_in: FieldCreate,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FieldResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -140,7 +140,7 @@ async def add_field(
 async def update_field(
     field_in: FieldUpdate,
     id: uuid.UUID = Path(..., description="Unique Field UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FieldResponse:
     await form_service.assert_field_owner(db, id, current_user)
@@ -153,7 +153,7 @@ async def update_field(
 )
 async def remove_field(
     id: uuid.UUID = Path(..., description="Unique Field UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> dict:
     await form_service.assert_field_owner(db, id, current_user)
@@ -168,7 +168,7 @@ async def remove_field(
 async def remove_field_nested(
     field_id: uuid.UUID,
     form_id: uuid.UUID,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> dict:
     await form_service.assert_field_owner(db, field_id, current_user, expected_form_id=form_id)
@@ -183,7 +183,7 @@ async def remove_field_nested(
 async def reorder_fields(
     reorder_in: FieldReorderRequest,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormDetailResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -199,7 +199,7 @@ async def reorder_fields(
 async def create_conditional_rule(
     rule_in: ConditionalRuleCreate,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> ConditionalRuleResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -214,7 +214,7 @@ async def create_conditional_rule(
 )
 async def get_form_rules(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> List[ConditionalRuleResponse]:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -230,7 +230,7 @@ async def get_form_rules(
 async def update_conditional_rule(
     rule_in: ConditionalRuleUpdate,
     id: uuid.UUID = Path(..., description="Unique Rule UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> ConditionalRuleResponse:
     await form_service.assert_rule_owner(db, id, current_user)
@@ -248,7 +248,7 @@ async def update_conditional_rule_nested(
     rule_in: ConditionalRuleUpdate,
     rule_id: uuid.UUID,
     form_id: uuid.UUID,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> ConditionalRuleResponse:
     await form_service.assert_rule_owner(db, rule_id, current_user, expected_form_id=form_id)
@@ -262,7 +262,7 @@ async def update_conditional_rule_nested(
 )
 async def delete_conditional_rule(
     id: uuid.UUID = Path(..., description="Unique Rule UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> dict:
     await form_service.assert_rule_owner(db, id, current_user)
@@ -277,7 +277,7 @@ async def delete_conditional_rule(
 async def delete_conditional_rule_nested(
     rule_id: uuid.UUID,
     form_id: uuid.UUID,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> dict:
     await form_service.assert_rule_owner(db, rule_id, current_user, expected_form_id=form_id)
@@ -291,7 +291,7 @@ async def delete_conditional_rule_nested(
 )
 async def publish_form(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormDetailResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -305,7 +305,7 @@ async def publish_form(
 )
 async def create_new_draft(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormDetailResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -319,7 +319,7 @@ async def create_new_draft(
 )
 async def get_form_versions(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> List[FormVersionSummary]:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -334,7 +334,7 @@ async def get_form_versions(
 async def get_form_version_detail(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
     version_id: str = Path(..., description="Version UUID or version number (e.g. 1)"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormVersionDetailResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -348,7 +348,7 @@ async def get_form_version_detail(
 )
 async def generate_shareable_link(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> GenerateLinkResponse:
     await form_service.assert_form_owner_by_id(db, id, current_user)
@@ -362,7 +362,7 @@ async def generate_shareable_link(
 )
 async def get_form_submissions(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormSubmissionsListResponse:
     return await form_service.get_form_submissions(db, id, current_user)
@@ -378,7 +378,7 @@ async def get_form_analytics(
     from_date: Optional[str] = Query(None, description="Filter start date (YYYY-MM-DD)"),
     to_date: Optional[str] = Query(None, description="Filter end date (YYYY-MM-DD)"),
     version_id: Optional[uuid.UUID] = Query(None, description="Filter by specific FormVersion UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FormAnalyticsResponse:
     return await analytics_service.get_form_analytics(
@@ -407,7 +407,7 @@ async def get_form_responses(
     field_value: Optional[str] = Query(None, description="Expected answer value for field_id"),
     search: Optional[str] = Query(None, description="Search keyword across response_id and answer values"),
     include_archived: bool = Query(False, description="Include retention-archived responses"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> PaginatedResponsesResponse:
     return await analytics_service.get_paginated_responses(

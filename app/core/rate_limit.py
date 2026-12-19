@@ -1,13 +1,13 @@
-"""D1-backed rate limiting helper."""
+"""PostgreSQL-backed rate limiting helper."""
 from datetime import datetime, timezone
 from typing import Tuple
 from fastapi import Request
 
-from app.db.d1 import D1Database, parse_dt, utcnow_iso
+from app.db.postgres import PostgresDatabase, parse_dt, utcnow
 
 
 def get_client_ip(request: Request) -> str:
-    """Extract client IP safely across Cloudflare Workers and local dev."""
+    """Extract client IP safely across Render, Cloudflare proxies, and local dev."""
     cf_ip = request.headers.get("cf-connecting-ip")
     if cf_ip and cf_ip.strip():
         return cf_ip.strip()
@@ -20,17 +20,17 @@ def get_client_ip(request: Request) -> str:
 
 
 async def check_rate_limit(
-    db: D1Database,
+    db: PostgresDatabase,
     key: str,
     limit: int,
     window_seconds: int,
 ) -> Tuple[bool, int]:
     """
-    Fixed-window durable counter in D1 `rate_limits`.
+    Fixed-window durable counter in PostgreSQL `rate_limits`.
     Returns (allowed, retry_after_seconds).
     """
     now = datetime.now(timezone.utc)
-    now_iso = utcnow_iso()
+    now_dt = utcnow()
     row = await db.fetch_one(
         "SELECT count, window_start FROM rate_limits WHERE key = ? LIMIT 1",
         key,
@@ -47,7 +47,7 @@ async def check_rate_limit(
                     return False, retry_after
                 await db.execute(
                     "UPDATE rate_limits SET count = count + 1, updated_at = ? WHERE key = ?",
-                    now_iso,
+                    now_dt,
                     key,
                 )
                 return True, 0
@@ -58,11 +58,11 @@ async def check_rate_limit(
         VALUES (?, 1, ?, ?)
         ON CONFLICT(key) DO UPDATE SET
             count = 1,
-            window_start = excluded.window_start,
-            updated_at = excluded.updated_at
+            window_start = EXCLUDED.window_start,
+            updated_at = EXCLUDED.updated_at
         """,
         key,
-        now_iso,
-        now_iso,
+        now_dt,
+        now_dt,
     )
     return True, 0

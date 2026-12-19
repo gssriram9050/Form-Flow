@@ -1,12 +1,14 @@
 """Transactional email delivery via Resend with Obsidian-Slate + Indigo-themed FormFlow templates."""
+import asyncio
 import html
 import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Coroutine, Optional, Tuple
-from urllib import error as urllib_error
-from urllib import request as urllib_request
+from urllib.parse import urlsplit
+
+import httpx
 
 from app.core.config import settings
 from app.core.errors import AppAPIError
@@ -26,6 +28,13 @@ class EmailRuntimeConfig:
     app_frontend_url: str
     support_email: str
     owner_details: str
+
+    @property
+    def frontend_origin(self) -> str:
+        parsed = urlsplit(self.app_frontend_url)
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+        return self.app_base_url.rstrip("/")
 
     @classmethod
     def from_settings(cls) -> "EmailRuntimeConfig":
@@ -85,7 +94,7 @@ def _render_email_shell(
     safe_badge = html.escape(badge, quote=True)
     safe_greeting = html.escape(greeting, quote=True)
     safe_support = html.escape(cfg.support_email, quote=True)
-    base_url = cfg.app_base_url.rstrip("/")
+    base_url = cfg.frontend_origin
     safe_home_url = html.escape(f"{base_url}/", quote=True)
     safe_logo_url = html.escape(f"{base_url}/logo.png", quote=True)
     safe_privacy_url = html.escape(f"{base_url}/privacy", quote=True)
@@ -184,7 +193,7 @@ async def send_resend_email(
     html_body: str,
     text_body: str,
 ) -> Tuple[int, str]:
-    """Send email via Resend REST API using Workers fetch (with CPython fallback)."""
+    """Send email asynchronously via Resend REST API using httpx."""
     if not cfg.api_key:
         raise AppAPIError(
             status_code=503,
@@ -192,36 +201,15 @@ async def send_resend_email(
             message="Email delivery is not configured yet. Please contact support.",
         )
 
-    payload_str = json.dumps(build_resend_payload(cfg, to_email, subject, html_body, text_body))
+    payload_dict = build_resend_payload(cfg, to_email, subject, html_body, text_body)
     headers = {
         "Authorization": f"Bearer {cfg.api_key}",
         "Content-Type": "application/json",
     }
 
-    try:
-        from workers import fetch as worker_fetch
-
-        resp = await worker_fetch(
-            cfg.api_url,
-            method="POST",
-            headers=headers,
-            body=payload_str,
-        )
-        status_code = int(resp.status)
-        body_text = await resp.text()
-        return status_code, body_text
-    except ImportError:
-        req = urllib_request.Request(
-            cfg.api_url,
-            data=payload_str.encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib_request.urlopen(req, timeout=15) as r:
-                return int(r.status), r.read().decode("utf-8", errors="replace")
-        except urllib_error.HTTPError as e:
-            return int(e.code), e.read().decode("utf-8", errors="replace")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(cfg.api_url, headers=headers, json=payload_dict)
+        return int(resp.status_code), resp.text
 
 
 async def send_critical_email(
@@ -265,7 +253,7 @@ async def send_critical_email(
 
 
 def schedule_background_email(coro: Coroutine[Any, Any, None]) -> None:
-    """Schedule non-blocking email delivery using Cloudflare wait_until or asyncio task."""
+    """Schedule non-blocking email delivery using asyncio task with error logging."""
     async def _safe_runner() -> None:
         try:
             await coro
@@ -273,24 +261,14 @@ def schedule_background_email(coro: Coroutine[Any, Any, None]) -> None:
             logger.warning("Background email task failed: %s", exc)
 
     try:
-        from workers import wait_until
-        from workers.asgi import run_in_background
-
-        wait_until(run_in_background(_safe_runner()))
-        return
-    except Exception:
-        pass
-
-    import asyncio
-
-    try:
         asyncio.create_task(_safe_runner())
-    except Exception:
-        pass
+    except RuntimeError as exc:
+        logger.warning("Could not schedule background email task: %s", exc)
+        coro.close()
 
 
 def _plain_text_footer(cfg: EmailRuntimeConfig) -> str:
-    base_url = cfg.app_base_url.rstrip("/")
+    base_url = cfg.frontend_origin
     return (
         "FormFlow \u2014 Dynamic Workflow & Form Automation\n"
         f"Support: {cfg.support_email}\n"

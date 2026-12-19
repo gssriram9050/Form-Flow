@@ -1,7 +1,8 @@
 """
-Authentication and User Service (Cloudflare D1 async implementation).
+Authentication and User Service (Neon PostgreSQL async implementation).
 """
 import json
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from app.core.security import (
     validate_password_strength,
     verify_password,
 )
-from app.db.d1 import D1Database, parse_dt, parse_json, user_from_row, utcnow_iso
+from app.db.postgres import PostgresDatabase, parse_dt, parse_json, user_from_row, utcnow
 from app.schemas.user import UserLogin
 from app.services.email_service import (
     EmailRuntimeConfig,
@@ -46,7 +47,7 @@ class AuthService:
     """Service layer managing verified email/OTP accounts, Google Sign-In, and sessions."""
 
     @staticmethod
-    async def get_user_by_email(db: D1Database, email: str) -> Optional[SimpleNamespace]:
+    async def get_user_by_email(db: PostgresDatabase, email: str) -> Optional[SimpleNamespace]:
         normalized_email = email.strip().lower()
         row = await db.fetch_one(
             "SELECT * FROM users WHERE email = ? LIMIT 1",
@@ -55,7 +56,7 @@ class AuthService:
         return user_from_row(row) if row else None
 
     @staticmethod
-    async def get_user_by_google_sub(db: D1Database, google_sub: str) -> Optional[SimpleNamespace]:
+    async def get_user_by_google_sub(db: PostgresDatabase, google_sub: str) -> Optional[SimpleNamespace]:
         row = await db.fetch_one(
             "SELECT * FROM users WHERE google_sub = ? LIMIT 1",
             google_sub.strip(),
@@ -63,7 +64,7 @@ class AuthService:
         return user_from_row(row) if row else None
 
     @staticmethod
-    async def get_user_by_id(db: D1Database, user_id: Union[str, uuid.UUID]) -> Optional[SimpleNamespace]:
+    async def get_user_by_id(db: PostgresDatabase, user_id: Union[str, uuid.UUID]) -> Optional[SimpleNamespace]:
         if isinstance(user_id, str):
             try:
                 user_id = uuid.UUID(user_id)
@@ -77,7 +78,7 @@ class AuthService:
 
     @staticmethod
     async def signin(
-        db: D1Database,
+        db: PostgresDatabase,
         credentials: UserLogin,
         request: Optional[Request] = None,
         email_cfg: Optional[EmailRuntimeConfig] = None,
@@ -148,11 +149,11 @@ class AuthService:
                 message="Your account is deactivated. Please contact support.",
             )
 
-        now_iso = utcnow_iso()
+        now_dt = utcnow()
         await db.batch(
             [
                 ("DELETE FROM rate_limits WHERE key = ?", (fail_key,)),
-                ("UPDATE users SET last_login = ?, updated_at = ? WHERE id = ?", (now_iso, now_iso, str(user.id))),
+                ("UPDATE users SET last_login = ?, updated_at = ? WHERE id = ?", (now_dt, now_dt, str(user.id))),
             ]
         )
         updated_user = await AuthService.get_user_by_id(db, user.id)
@@ -163,7 +164,7 @@ class AuthService:
             final_user.full_name,
             signin_method="Email & Password",
             ip_address=client_ip,
-            signed_in_at_iso=now_iso,
+            signed_in_at_iso=now_dt.isoformat(),
         )
         schedule_background_email(
             send_critical_email(cfg, final_user.email, sa_sub, sa_html, sa_txt)
@@ -176,7 +177,7 @@ class AuthService:
 
     @staticmethod
     async def request_signup_otp(
-        db: D1Database,
+        db: PostgresDatabase,
         request: Request,
         email: str,
         password: str,
@@ -208,8 +209,7 @@ class AuthService:
                 message="An account with this email already exists. Try signing in instead.",
             )
 
-        now = datetime.now(timezone.utc)
-        now_iso = now.isoformat()
+        now = utcnow()
         latest_row = await db.fetch_one(
             """
             SELECT id, last_sent_at FROM otp_verifications
@@ -248,13 +248,13 @@ class AuthService:
         clean_name = full_name.strip() if full_name and full_name.strip() else None
         payload_json = json.dumps({"full_name": clean_name, "hashed_password": hashed_pwd})
         otp_id = str(uuid.uuid4())
-        expires_at = (now + timedelta(minutes=OTP_EXPIRY_MINUTES)).isoformat()
+        expires_at = now + timedelta(minutes=OTP_EXPIRY_MINUTES)
 
         await db.batch(
             [
                 (
                     "UPDATE otp_verifications SET used_at = ? WHERE email = ? AND purpose = 'signup' AND used_at IS NULL",
-                    (now_iso, normalized_email),
+                    (now, normalized_email),
                 ),
                 (
                     """
@@ -263,7 +263,7 @@ class AuthService:
                         resend_count, last_sent_at, expires_at, used_at, created_at
                     ) VALUES (?, ?, 'signup', ?, ?, 0, 0, ?, ?, NULL, ?)
                     """,
-                    (otp_id, normalized_email, code_hash, payload_json, now_iso, expires_at, now_iso),
+                    (otp_id, normalized_email, code_hash, payload_json, now, expires_at, now),
                 ),
             ]
         )
@@ -272,12 +272,12 @@ class AuthService:
         try:
             await send_critical_email(email_cfg, normalized_email, subject, html_body, text_body)
         except AppAPIError:
-            await db.execute("UPDATE otp_verifications SET used_at = ? WHERE id = ?", utcnow_iso(), otp_id)
+            await db.execute("UPDATE otp_verifications SET used_at = ? WHERE id = ?", utcnow(), otp_id)
             raise
 
     @staticmethod
     async def verify_signup_otp(
-        db: D1Database,
+        db: PostgresDatabase,
         request: Request,
         email: str,
         otp_code: str,
@@ -313,8 +313,7 @@ class AuthService:
                 message="No active verification code was found. Please request a new code.",
             )
 
-        now = datetime.now(timezone.utc)
-        now_iso = now.isoformat()
+        now = utcnow()
         expires_at = parse_dt(row.get("expires_at"))
         if expires_at is None or now > expires_at:
             raise AppAPIError(
@@ -375,7 +374,7 @@ class AuthService:
             [
                 (
                     "UPDATE otp_verifications SET used_at = ? WHERE id = ? AND used_at IS NULL",
-                    (now_iso, row["id"]),
+                    (now, row["id"]),
                 ),
                 (
                     """
@@ -383,9 +382,9 @@ class AuthService:
                         id, email, hashed_password, full_name, google_sub, avatar_url,
                         auth_provider, email_verified, session_version, is_active, is_admin,
                         last_login, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, NULL, NULL, 'email', 1, 1, 1, 0, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, NULL, NULL, 'email', TRUE, 1, TRUE, FALSE, ?, ?, ?)
                     """,
-                    (user_id, normalized_email, hashed_pwd, clean_name, now_iso, now_iso, now_iso),
+                    (user_id, normalized_email, hashed_pwd, clean_name, now, now, now),
                 ),
             ]
         )
@@ -411,7 +410,7 @@ class AuthService:
 
     @staticmethod
     async def request_reset_otp(
-        db: D1Database,
+        db: PostgresDatabase,
         request: Request,
         email: str,
         email_cfg: EmailRuntimeConfig,
@@ -456,18 +455,17 @@ class AuthService:
         if not user or not user.is_active:
             return
 
-        now = datetime.now(timezone.utc)
-        now_iso = now.isoformat()
+        now = utcnow()
         code = generate_otp_code()
         code_hash = hash_sha256_hex(code)
         otp_id = str(uuid.uuid4())
-        expires_at = (now + timedelta(minutes=OTP_EXPIRY_MINUTES)).isoformat()
+        expires_at = now + timedelta(minutes=OTP_EXPIRY_MINUTES)
 
         await db.batch(
             [
                 (
                     "UPDATE otp_verifications SET used_at = ? WHERE email = ? AND purpose = 'reset' AND used_at IS NULL",
-                    (now_iso, normalized_email),
+                    (now, normalized_email),
                 ),
                 (
                     """
@@ -476,7 +474,7 @@ class AuthService:
                         resend_count, last_sent_at, expires_at, used_at, created_at
                     ) VALUES (?, ?, 'reset', ?, NULL, 0, 0, ?, ?, NULL, ?)
                     """,
-                    (otp_id, normalized_email, code_hash, now_iso, expires_at, now_iso),
+                    (otp_id, normalized_email, code_hash, now, expires_at, now),
                 ),
             ]
         )
@@ -487,7 +485,7 @@ class AuthService:
         except AppAPIError:
             await db.batch(
                 [
-                    ("UPDATE otp_verifications SET used_at = ? WHERE id = ?", (utcnow_iso(), otp_id)),
+                    ("UPDATE otp_verifications SET used_at = ? WHERE id = ?", (utcnow(), otp_id)),
                     ("DELETE FROM rate_limits WHERE key = ?", (f"reset_cd:{normalized_email}",)),
                 ]
             )
@@ -495,7 +493,7 @@ class AuthService:
 
     @staticmethod
     async def verify_reset_otp(
-        db: D1Database,
+        db: PostgresDatabase,
         request: Request,
         email: str,
         otp_code: str,
@@ -530,8 +528,7 @@ class AuthService:
                 message="That code is invalid or has expired. Please request a new reset code.",
             )
 
-        now = datetime.now(timezone.utc)
-        now_iso = now.isoformat()
+        now = utcnow()
         expires_at = parse_dt(row.get("expires_at"))
         if expires_at is None or now > expires_at:
             raise AppAPIError(
@@ -578,7 +575,7 @@ class AuthService:
 
         await db.execute(
             "UPDATE otp_verifications SET used_at = ? WHERE id = ? AND used_at IS NULL",
-            now_iso,
+            now,
             row["id"],
         )
         return create_reset_token(
@@ -590,7 +587,7 @@ class AuthService:
 
     @staticmethod
     async def reset_password(
-        db: D1Database,
+        db: PostgresDatabase,
         reset_token: str,
         new_password: str,
         email_cfg: EmailRuntimeConfig,
@@ -662,7 +659,7 @@ class AuthService:
             )
 
         hashed_pwd = await hash_password(new_password)
-        now_iso = utcnow_iso()
+        now_dt = utcnow()
         await db.batch(
             [
                 (
@@ -678,7 +675,7 @@ class AuthService:
                         updated_at = ?
                     WHERE id = ?
                     """,
-                    (hashed_pwd, now_iso, now_iso, str(user.id)),
+                    (hashed_pwd, now_dt, now_dt, str(user.id)),
                 ),
             ]
         )
@@ -691,7 +688,7 @@ class AuthService:
         )
 
         alert_sub, alert_html, alert_txt = build_password_changed_email(
-            email_cfg, final_user.full_name, now_iso, ip_address=ip_address
+            email_cfg, final_user.full_name, now_dt.isoformat(), ip_address=ip_address
         )
         schedule_background_email(
             send_critical_email(email_cfg, final_user.email, alert_sub, alert_html, alert_txt)
@@ -700,7 +697,7 @@ class AuthService:
 
     @staticmethod
     async def upsert_google_user(
-        db: D1Database,
+        db: PostgresDatabase,
         google_sub: str,
         email: str,
         full_name: Optional[str],
@@ -712,7 +709,8 @@ class AuthService:
         clean_sub = google_sub.strip()
         clean_name = full_name.strip() if full_name and full_name.strip() else None
         clean_avatar = avatar_url.strip() if avatar_url and avatar_url.strip() else None
-        now_iso = utcnow_iso()
+        now_dt = utcnow()
+        now_iso = now_dt.isoformat()
 
         user = await AuthService.get_user_by_google_sub(db, clean_sub)
         if not user:
@@ -731,7 +729,7 @@ class AuthService:
                 SET google_sub = COALESCE(google_sub, ?),
                     full_name = COALESCE(full_name, ?),
                     avatar_url = COALESCE(avatar_url, ?),
-                    email_verified = 1,
+                    email_verified = TRUE,
                     last_login = ?,
                     updated_at = ?
                 WHERE id = ?
@@ -739,8 +737,8 @@ class AuthService:
                 clean_sub,
                 clean_name,
                 clean_avatar,
-                now_iso,
-                now_iso,
+                now_dt,
+                now_dt,
                 str(user.id),
             )
             updated = await AuthService.get_user_by_id(db, user.id)
@@ -768,16 +766,16 @@ class AuthService:
                 id, email, hashed_password, full_name, google_sub, avatar_url,
                 auth_provider, email_verified, session_version, is_active, is_admin,
                 last_login, created_at, updated_at
-            ) VALUES (?, ?, NULL, ?, ?, ?, 'google', 1, 1, 1, 0, ?, ?, ?)
+            ) VALUES (?, ?, NULL, ?, ?, ?, 'google', TRUE, 1, TRUE, FALSE, ?, ?, ?)
             """,
             user_id,
             normalized_email,
             clean_name,
             clean_sub,
             clean_avatar,
-            now_iso,
-            now_iso,
-            now_iso,
+            now_dt,
+            now_dt,
+            now_dt,
         )
         created = await AuthService.get_user_by_id(db, user_id)
         if not created:
@@ -808,23 +806,130 @@ class AuthService:
         return token, created
 
     @staticmethod
+    async def create_google_exchange_code(
+        db: PostgresDatabase,
+        user_id: str,
+        session_version: int,
+    ) -> str:
+        """Create a single-use 60-second opaque code for cross-origin Google OAuth handoff."""
+        raw_code = secrets.token_urlsafe(32)
+        code_hash = hash_sha256_hex(raw_code)
+        now = utcnow()
+        expires_at = now + timedelta(seconds=60)
+        payload_json = json.dumps(
+            {"user_id": str(user_id), "session_version": int(session_version)}
+        )
+        await db.execute(
+            """
+            INSERT INTO otp_verifications (
+                id, email, purpose, code_hash, payload_json, attempts,
+                resend_count, last_sent_at, expires_at, used_at, created_at
+            ) VALUES (?, ?, 'oauth_exchange', ?, ?, 0, 0, ?, ?, NULL, ?)
+            """,
+            str(uuid.uuid4()),
+            str(user_id),
+            code_hash,
+            payload_json,
+            now,
+            expires_at,
+            now,
+        )
+        return raw_code
+
+    @staticmethod
+    async def exchange_google_code(
+        db: PostgresDatabase,
+        request: Request,
+        oauth_code: str,
+    ) -> Tuple[str, SimpleNamespace]:
+        """Atomically consume a single-use Google OAuth exchange code and issue session JWT."""
+        client_ip = get_client_ip(request)
+        ip_ok, ip_retry = await check_rate_limit(
+            db, f"oauth_exchange_ip:{client_ip}", 30, OTP_WINDOW_SECONDS
+        )
+        if not ip_ok:
+            raise AppAPIError(
+                status_code=429,
+                code="rate_limit_exceeded",
+                message="Too many sign-in attempts from your network. Please try again later.",
+                retry_after=ip_retry,
+            )
+
+        clean_code = (oauth_code or "").strip()
+        if not clean_code:
+            raise AppAPIError(
+                status_code=400,
+                code="invalid_oauth_code",
+                message="Google sign-in code is missing. Please sign in again.",
+            )
+
+        now = utcnow()
+        row = await db.fetch_one(
+            """
+            UPDATE otp_verifications
+            SET used_at = ?
+            WHERE code_hash = ? AND purpose = 'oauth_exchange' AND used_at IS NULL
+            RETURNING *
+            """,
+            now,
+            hash_sha256_hex(clean_code),
+        )
+        if not row:
+            raise AppAPIError(
+                status_code=400,
+                code="invalid_oauth_code",
+                message="Your Google sign-in session expired or was already used. Please try again.",
+            )
+
+        expires_at = parse_dt(row.get("expires_at"))
+        if expires_at is None or now > expires_at:
+            raise AppAPIError(
+                status_code=400,
+                code="expired_oauth_code",
+                message="Your Google sign-in session expired. Please try again.",
+            )
+
+        payload = parse_json(row.get("payload_json"), {}) or {}
+        user_id = payload.get("user_id")
+        if not user_id:
+            raise AppAPIError(
+                status_code=400,
+                code="invalid_oauth_code",
+                message="Google sign-in could not be completed. Please try again.",
+            )
+
+        user = await AuthService.get_user_by_id(db, user_id)
+        if not user or not user.is_active:
+            raise AppAPIError(
+                status_code=403,
+                code="account_unavailable",
+                message="Your account is unavailable or deactivated.",
+            )
+
+        token = create_access_token(
+            subject=str(user.id),
+            session_version=user.session_version,
+        )
+        return token, user
+
+    @staticmethod
     async def update_user_avatar(
-        db: D1Database,
+        db: PostgresDatabase,
         user_id: Union[str, uuid.UUID],
         avatar_url: Optional[str],
     ) -> Optional[SimpleNamespace]:
-        now_iso = utcnow_iso()
+        now_dt = utcnow()
         await db.execute(
             "UPDATE users SET avatar_url = ?, updated_at = ? WHERE id = ?",
             avatar_url,
-            now_iso,
+            now_dt,
             str(user_id),
         )
         return await AuthService.get_user_by_id(db, user_id)
 
     @staticmethod
     async def update_user_profile(
-        db: D1Database,
+        db: PostgresDatabase,
         user_id: Union[str, uuid.UUID],
         full_name: str,
     ) -> Optional[SimpleNamespace]:
@@ -835,11 +940,11 @@ class AuthService:
                 code="invalid_full_name",
                 message="Display name must be between 1 and 80 characters.",
             )
-        now_iso = utcnow_iso()
+        now_dt = utcnow()
         await db.execute(
             "UPDATE users SET full_name = ?, updated_at = ? WHERE id = ?",
             clean_name,
-            now_iso,
+            now_dt,
             str(user_id),
         )
         return await AuthService.get_user_by_id(db, user_id)

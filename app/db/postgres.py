@@ -1,8 +1,9 @@
 """
-Async Cloudflare D1 SQLite adapter and typed row projections.
+Async Neon PostgreSQL adapter (asyncpg) and typed row projections.
 
-Translates D1 JS proxy rows and parameter values cleanly into native Python
-types matching FormFlow's Pydantic schemas and service logic.
+Provides a clean drop-in interface (`fetch_one`, `fetch_all`, `execute`, `batch`)
+with single-pass `?` -> `$1..$N` translation, PgBouncer `statement_cache_size=0`,
+and native `TIMESTAMPTZ` / `BOOLEAN` / `TEXT[]` handling.
 """
 import json
 import uuid
@@ -10,45 +11,156 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+import asyncpg
 
 
-def _to_py(value: Any) -> Any:
-    """Recursively convert Pyodide JS proxies / nullish values into native Python types."""
-    if value is None:
-        return None
-    type_name = type(value).__name__
-    if type_name in ("JsNull", "JsUndefined"):
-        return None
-    if hasattr(value, "to_py"):
-        value = value.to_py()
-    if isinstance(value, list):
-        return [_to_py(item) for item in value]
-    if isinstance(value, dict):
-        return {k: _to_py(v) for k, v in value.items()}
-    return value
+def sanitize_postgres_dsn(dsn: str) -> str:
+    """Strip unsupported DSN query parameters like `channel_binding` for asyncpg."""
+    raw = (dsn or "").strip()
+    if not raw:
+        return raw
+    parts = urlsplit(raw)
+    if not parts.query:
+        return raw
+    filtered_q = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k.lower() != "channel_binding"
+    ]
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(filtered_q), parts.fragment)
+    )
+
+
+def translate_qmarks(sql: str) -> str:
+    """
+    Convert unquoted SQL `?` placeholders into `$1, $2, ...` in a single pass.
+    Preserves `?` inside single-quoted string literals, double-quoted identifiers,
+    `--` line comments, and `/* ... */` block comments.
+    """
+    if "?" not in sql:
+        return sql
+
+    out: List[str] = []
+    idx = 1
+    i = 0
+    n = len(sql)
+    in_single = False
+    in_double = False
+    in_line_comment = False
+    in_block_comment = False
+
+    while i < n:
+        ch = sql[i]
+        nxt = sql[i + 1] if i + 1 < n else ""
+
+        if in_line_comment:
+            out.append(ch)
+            if ch == "\n":
+                in_line_comment = False
+            i += 1
+            continue
+
+        if in_block_comment:
+            out.append(ch)
+            if ch == "*" and nxt == "/":
+                out.append("/")
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                if nxt == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                in_single = False
+            i += 1
+            continue
+
+        if in_double:
+            out.append(ch)
+            if ch == '"':
+                if nxt == '"':
+                    out.append('"')
+                    i += 2
+                    continue
+                in_double = False
+            i += 1
+            continue
+
+        if ch == "-" and nxt == "-":
+            out.append("--")
+            in_line_comment = True
+            i += 2
+            continue
+
+        if ch == "/" and nxt == "*":
+            out.append("/*")
+            in_block_comment = True
+            i += 2
+            continue
+
+        if ch == "'":
+            out.append(ch)
+            in_single = True
+            i += 1
+            continue
+
+        if ch == '"':
+            out.append(ch)
+            in_double = True
+            i += 1
+            continue
+
+        if ch == "?":
+            out.append(f"${idx}")
+            idx += 1
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
 
 
 def _clean_param(value: Any) -> Any:
-    """Convert Python parameter values to D1-compatible primitives (never undefined)."""
+    """Normalize Python arguments to asyncpg-compatible PostgreSQL types."""
     if value is None:
         return None
     if isinstance(value, bool):
-        return 1 if value else 0
+        return value
     if isinstance(value, uuid.UUID):
         return str(value)
     if isinstance(value, datetime):
-        dt = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-        return dt.isoformat()
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, Decimal):
         return float(value)
-    if isinstance(value, (dict, list)):
+    if isinstance(value, dict):
         return json.dumps(value)
+    if isinstance(value, (list, tuple)):
+        return [
+            str(item) if isinstance(item, uuid.UUID) else item
+            for item in value
+        ]
     return value
+
+
+def utcnow() -> datetime:
+    """Return current timezone-aware UTC datetime."""
+    return datetime.now(timezone.utc)
 
 
 def utcnow_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
-    return datetime.now(timezone.utc).isoformat()
+    return utcnow().isoformat()
 
 
 def parse_uuid(val: Any) -> Optional[uuid.UUID]:
@@ -89,57 +201,65 @@ def to_bool(val: Any) -> bool:
     return bool(val)
 
 
-def json_array_param(values: Iterable[Any]) -> str:
-    """Encode an iterable of IDs/strings as a single JSON array string for D1 json_each(?)."""
-    return json.dumps([str(v) for v in values])
+def string_array_param(values: Iterable[Any]) -> List[str]:
+    """Encode an iterable of IDs/strings as list[str] for PostgreSQL `= ANY($N)`."""
+    return [str(v) for v in values]
 
 
-class D1Database:
-    """Lightweight async wrapper around Cloudflare D1 binding (`env.DB`)."""
+async def create_postgres_pool(dsn: str) -> asyncpg.Pool:
+    """Create an asyncpg connection pool configured for Neon PgBouncer transaction pooling."""
+    clean_dsn = sanitize_postgres_dsn(dsn)
+    if not clean_dsn:
+        raise RuntimeError("DATABASE_URL is not configured.")
+    return await asyncpg.create_pool(
+        clean_dsn,
+        min_size=1,
+        max_size=10,
+        statement_cache_size=0,
+    )
 
-    def __init__(self, raw_db: Any):
-        self._raw = raw_db
 
-    def _prepare(self, sql: str, params: Tuple[Any, ...]) -> Any:
-        stmt = self._raw.prepare(sql)
-        if params:
-            cleaned = [_clean_param(p) for p in params]
-            stmt = stmt.bind(*cleaned)
-        return stmt
+class PostgresDatabase:
+    """Async adapter wrapping an asyncpg.Pool with `fetch_one`, `fetch_all`, `execute`, and `batch`."""
+
+    def __init__(self, pool: asyncpg.Pool):
+        self._pool = pool
 
     async def fetch_one(self, sql: str, *params: Any) -> Optional[Dict[str, Any]]:
-        stmt = self._prepare(sql, params)
-        row = await stmt.first()
-        py_row = _to_py(row)
-        return py_row if isinstance(py_row, dict) else None
+        pg_sql = translate_qmarks(sql)
+        cleaned = [_clean_param(p) for p in params]
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(pg_sql, *cleaned)
+            return dict(row) if row is not None else None
 
     async def fetch_all(self, sql: str, *params: Any) -> List[Dict[str, Any]]:
-        stmt = self._prepare(sql, params)
-        res = await stmt.all()
-        if res is None:
-            return []
-        results = getattr(res, "results", None)
-        if results is None and isinstance(res, dict):
-            results = res.get("results")
-        py_rows = _to_py(results)
-        return py_rows if isinstance(py_rows, list) else []
+        pg_sql = translate_qmarks(sql)
+        cleaned = [_clean_param(p) for p in params]
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(pg_sql, *cleaned)
+            return [dict(r) for r in rows]
 
     async def execute(self, sql: str, *params: Any) -> Any:
-        stmt = self._prepare(sql, params)
-        res = await stmt.run()
-        return _to_py(res)
+        pg_sql = translate_qmarks(sql)
+        cleaned = [_clean_param(p) for p in params]
+        async with self._pool.acquire() as conn:
+            return await conn.execute(pg_sql, *cleaned)
 
     async def batch(self, statements: List[Tuple[str, Tuple[Any, ...]]]) -> List[Any]:
         if not statements:
             return []
-        stmts = [self._prepare(sql, params) for sql, params in statements]
-        res = await self._raw.batch(stmts)
-        py_res = _to_py(res)
-        return py_res if isinstance(py_res, list) else []
+        results: List[Any] = []
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                for sql, params in statements:
+                    pg_sql = translate_qmarks(sql)
+                    cleaned = [_clean_param(p) for p in params]
+                    results.append(await conn.execute(pg_sql, *cleaned))
+        return results
 
 
 def user_from_row(row: Dict[str, Any]) -> SimpleNamespace:
-    is_admin = to_bool(row.get("is_admin", 0))
+    is_admin = to_bool(row.get("is_admin", False))
     return SimpleNamespace(
         id=parse_uuid(row["id"]),
         email=row["email"],
@@ -148,9 +268,9 @@ def user_from_row(row: Dict[str, Any]) -> SimpleNamespace:
         google_sub=row.get("google_sub"),
         avatar_url=row.get("avatar_url"),
         auth_provider=row.get("auth_provider") or "email",
-        email_verified=to_bool(row.get("email_verified", 1)),
+        email_verified=to_bool(row.get("email_verified", True)),
         session_version=int(row.get("session_version") or 1),
-        is_active=to_bool(row.get("is_active", 1)),
+        is_active=to_bool(row.get("is_active", True)),
         is_admin=is_admin,
         is_superuser=is_admin,
         last_login=parse_dt(row.get("last_login")),
@@ -168,7 +288,7 @@ def form_from_row(row: Dict[str, Any]) -> SimpleNamespace:
         owner_id=owner_uuid,
         created_by=owner_uuid,
         status=row["status"],
-        is_active=to_bool(row.get("is_active", 1)),
+        is_active=to_bool(row.get("is_active", True)),
         retention_days=row.get("retention_days") if row.get("retention_days") is not None else 90,
         created_at=parse_dt(row.get("created_at")),
         updated_at=parse_dt(row.get("updated_at")),
@@ -184,8 +304,8 @@ def version_from_row(row: Dict[str, Any]) -> SimpleNamespace:
         description=row.get("description"),
         status=row["status"],
         shareable_slug=row["shareable_slug"],
-        is_published=to_bool(row.get("is_published", 0)),
-        is_active=to_bool(row.get("is_active", 0)),
+        is_published=to_bool(row.get("is_published", False)),
+        is_active=to_bool(row.get("is_active", False)),
         published_at=parse_dt(row.get("published_at")),
         created_at=parse_dt(row.get("created_at")),
         updated_at=parse_dt(row.get("updated_at")),
@@ -199,7 +319,7 @@ def option_from_row(row: Dict[str, Any]) -> SimpleNamespace:
         label=row["label"],
         value=row["value"],
         order_index=int(row.get("order_index", 0)),
-        is_default=to_bool(row.get("is_default", 0)),
+        is_default=to_bool(row.get("is_default", False)),
     )
 
 
@@ -213,8 +333,8 @@ def field_from_row(row: Dict[str, Any], options: Optional[List[SimpleNamespace]]
         field_type=row["field_type"],
         placeholder=row.get("placeholder"),
         help_text=row.get("help_text"),
-        is_required=to_bool(row.get("is_required", 0)),
-        is_hidden=to_bool(row.get("is_hidden", 0)),
+        is_required=to_bool(row.get("is_required", False)),
+        is_hidden=to_bool(row.get("is_hidden", False)),
         order_index=order_idx,
         display_order=order_idx,
         validation_config=parse_json(row.get("validation_config"), {}) or {},
@@ -251,7 +371,7 @@ def submission_from_row(row: Dict[str, Any]) -> SimpleNamespace:
         submitted_at=parse_dt(row.get("submitted_at")),
         completion_time_seconds=row.get("completion_time_seconds"),
         response_id=row.get("response_id"),
-        is_archived=to_bool(row.get("is_archived", 0)),
+        is_archived=to_bool(row.get("is_archived", False)),
         archived_at=parse_dt(row.get("archived_at")),
         created_at=parse_dt(row.get("created_at")),
         updated_at=parse_dt(row.get("updated_at")),

@@ -1,0 +1,3 @@
+/login /app 301
+/public/* /app.html 200
+/app/* /app.html 200

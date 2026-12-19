@@ -1,5 +1,5 @@
 """
-Milestone 3 Task 3: Export, Detail Inspection, Bulk Delete & Retention Service (D1).
+Milestone 3 Task 3: Export, Detail Inspection, Bulk Delete & Retention Service (PostgreSQL).
 """
 import csv
 import io
@@ -11,13 +11,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 
-from app.db.d1 import (
-    D1Database,
+from app.db.postgres import (
+    PostgresDatabase,
     form_from_row,
     parse_uuid,
+    string_array_param,
     submission_from_row,
     uploaded_file_from_row,
-    utcnow_iso,
+    utcnow,
 )
 from app.schemas.analytics import (
     BulkDeleteResponsesResult,
@@ -35,10 +36,10 @@ def _apply_status_clause(
 ) -> None:
     clean = (status_filter or "completed").strip().lower()
     if clean == "archived":
-        clauses.append("s.is_archived = 1")
+        clauses.append("s.is_archived = TRUE")
     else:
         if not include_archived:
-            clauses.append("s.is_archived = 0")
+            clauses.append("s.is_archived = FALSE")
         if clean in ("completed", "submitted"):
             clauses.append("s.status = 'submitted'")
         elif clean in ("incomplete", "in_progress"):
@@ -46,7 +47,7 @@ def _apply_status_clause(
 
 
 async def _load_export_dataset(
-    db: D1Database,
+    db: PostgresDatabase,
     form_id: uuid.UUID,
     current_user: Any,
     version_id: Optional[uuid.UUID] = None,
@@ -98,23 +99,23 @@ async def _load_export_dataset(
     if not sub_rows:
         return form, header_fields, [], {}, {}
 
-    sub_ids = [str(r["id"]) for r in sub_rows]
+    sub_ids = string_array_param(r["id"] for r in sub_rows)
     rv_rows = await db.fetch_all(
         """
         SELECT rv.*, f.label AS field_label, f.name AS field_name, f.field_type AS field_type, f.order_index
         FROM response_values rv
         JOIN fields f ON f.id = rv.field_id
-        WHERE rv.submission_id IN (SELECT value FROM json_each(?))
+        WHERE rv.submission_id = ANY(?)
         ORDER BY f.order_index ASC
         """,
-        json.dumps(sub_ids),
+        sub_ids,
     )
     file_rows = await db.fetch_all(
         """
         SELECT * FROM uploaded_files
-        WHERE submission_id IN (SELECT value FROM json_each(?))
+        WHERE submission_id = ANY(?)
         """,
-        json.dumps(sub_ids),
+        sub_ids,
     )
     files_lookup: Dict[str, Any] = {}
     for fr in file_rows:
@@ -131,7 +132,7 @@ async def _load_export_dataset(
 
 
 async def export_csv(
-    db: D1Database,
+    db: PostgresDatabase,
     form_id: uuid.UUID,
     current_user: Any,
     version_id: Optional[uuid.UUID] = None,
@@ -185,7 +186,7 @@ async def export_csv(
 
 
 async def export_json(
-    db: D1Database,
+    db: PostgresDatabase,
     form_id: uuid.UUID,
     current_user: Any,
     version_id: Optional[uuid.UUID] = None,
@@ -220,7 +221,7 @@ async def export_json(
 
 
 async def get_response_detail(
-    db: D1Database, response_identifier: str, current_user: Any
+    db: PostgresDatabase, response_identifier: str, current_user: Any
 ) -> ResponseDetailResponse:
     row = await db.fetch_one(
         """
@@ -328,7 +329,7 @@ async def get_response_detail(
 
 
 async def bulk_delete_responses(
-    db: D1Database,
+    db: PostgresDatabase,
     response_ids: List[uuid.UUID],
     current_user: Any,
     form_id: Optional[uuid.UUID] = None,
@@ -343,16 +344,16 @@ async def bulk_delete_responses(
         form = await get_form_or_404(db, form_id)
         _assert_form_access(form, current_user)
 
-    target_strs = [str(rid) for rid in response_ids]
+    target_strs = string_array_param(response_ids)
     rows = await db.fetch_all(
         """
         SELECT s.id, fv.form_id, f.owner_id
         FROM submissions s
         JOIN form_versions fv ON fv.id = s.form_version_id
         JOIN forms f ON f.id = fv.form_id
-        WHERE s.id IN (SELECT value FROM json_each(?))
+        WHERE s.id = ANY(?)
         """,
-        json.dumps(target_strs),
+        target_strs,
     )
 
     if form_id is not None:
@@ -368,26 +369,26 @@ async def bulk_delete_responses(
             detail="No matching responses found for deletion.",
         )
 
-    deleted_id_strs = [str(r["id"]) for r in rows]
+    deleted_id_strs = string_array_param(r["id"] for r in rows)
     deleted_uuids = [uuid.UUID(sid) for sid in deleted_id_strs]
     ids_json = json.dumps(deleted_id_strs)
     resolved_form_id = str(form_id) if form_id else str(rows[0]["form_id"])
     audit_id = str(uuid.uuid4())
-    now = utcnow_iso()
+    now = utcnow()
 
     await db.batch(
         [
             (
-                "UPDATE uploaded_files SET submission_id = NULL, updated_at = ? WHERE submission_id IN (SELECT value FROM json_each(?))",
-                (now, ids_json),
+                "UPDATE uploaded_files SET submission_id = NULL, updated_at = ? WHERE submission_id = ANY(?)",
+                (now, deleted_id_strs),
             ),
             (
-                "DELETE FROM response_values WHERE submission_id IN (SELECT value FROM json_each(?))",
-                (ids_json,),
+                "DELETE FROM response_values WHERE submission_id = ANY(?)",
+                (deleted_id_strs,),
             ),
             (
-                "DELETE FROM submissions WHERE id IN (SELECT value FROM json_each(?))",
-                (ids_json,),
+                "DELETE FROM submissions WHERE id = ANY(?)",
+                (deleted_id_strs,),
             ),
             (
                 """
@@ -417,7 +418,7 @@ async def bulk_delete_responses(
 
 
 async def update_retention_policy(
-    db: D1Database,
+    db: PostgresDatabase,
     form_id: uuid.UUID,
     retention_days: int,
     current_user: Any,
@@ -425,7 +426,7 @@ async def update_retention_policy(
     form = await get_form_or_404(db, form_id)
     _assert_form_access(form, current_user)
 
-    now = utcnow_iso()
+    now = utcnow()
     await db.execute(
         "UPDATE forms SET retention_days = ?, updated_at = ? WHERE id = ?",
         retention_days,
@@ -441,7 +442,7 @@ async def update_retention_policy(
 
 
 async def apply_retention_policy(
-    db: D1Database,
+    db: PostgresDatabase,
     form_id: uuid.UUID,
     current_user: Any,
     override_days: Optional[int] = None,
@@ -450,7 +451,7 @@ async def apply_retention_policy(
     _assert_form_access(form, current_user)
 
     effective_days = override_days if override_days is not None else (form.retention_days or 90)
-    cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=effective_days)).isoformat()
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=effective_days)
 
     stale_rows = await db.fetch_all(
         """
@@ -458,14 +459,14 @@ async def apply_retention_policy(
         FROM submissions s
         JOIN form_versions fv ON fv.id = s.form_version_id
         WHERE fv.form_id = ?
-          AND s.is_archived = 0
+          AND s.is_archived = FALSE
           AND COALESCE(s.submitted_at, s.created_at) <= ?
         """,
         str(form.id),
-        cutoff_iso,
+        cutoff_dt,
     )
 
-    archived_id_strs = [str(r["id"]) for r in stale_rows]
+    archived_id_strs = string_array_param(r["id"] for r in stale_rows)
     archived_uuids = [uuid.UUID(sid) for sid in archived_id_strs]
     audit_uuid: Optional[uuid.UUID] = None
 
@@ -473,16 +474,16 @@ async def apply_retention_policy(
         ids_json = json.dumps(archived_id_strs)
         audit_id = str(uuid.uuid4())
         audit_uuid = uuid.UUID(audit_id)
-        now = utcnow_iso()
+        now = utcnow()
         await db.batch(
             [
                 (
                     """
                     UPDATE submissions
-                    SET is_archived = 1, archived_at = ?, updated_at = ?
-                    WHERE id IN (SELECT value FROM json_each(?))
+                    SET is_archived = TRUE, archived_at = ?, updated_at = ?
+                    WHERE id = ANY(?)
                     """,
-                    (now, now, ids_json),
+                    (now, now, archived_id_strs),
                 ),
                 (
                     """

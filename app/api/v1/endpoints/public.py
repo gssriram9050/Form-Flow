@@ -9,7 +9,7 @@ Implements Task 6 deliverables:
 from typing import Optional
 from fastapi import APIRouter, Request, status, Path
 from types import SimpleNamespace
-from app.db.d1 import D1Database
+from app.db.postgres import PostgresDatabase
 
 from app.api.deps import DatabaseSession, OptionalCurrentUser
 from app.core.errors import AppAPIError
@@ -39,7 +39,7 @@ router = APIRouter(prefix="/public", tags=["Public Form Access & Submissions"])
 )
 async def get_public_form(
     slug: str = Path(..., description="Unique shareable form slug or version UUID"),
-    db: D1Database = DatabaseSession
+    db: PostgresDatabase = DatabaseSession
 ) -> PublicFormResponse:
     """
     Fetch public form schema by its unique URL slug.
@@ -65,7 +65,7 @@ async def get_public_form(
 async def start_public_form_session(
     slug: str,
     request: Request,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> PublicStartResponse:
     """
@@ -102,7 +102,7 @@ async def submit_form_response(
     slug: str,
     submission_in: PublicSubmissionCreate,
     request: Request,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: Optional[SimpleNamespace] = OptionalCurrentUser
 ) -> PublicSubmissionResponse:
     """

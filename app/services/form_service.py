@@ -1,9 +1,9 @@
 """
-Form Management Service (Async Cloudflare D1 SQLite Adapter).
+Form Management Service (Async Neon PostgreSQL Adapter).
 
 Implements form creation, editing, dynamic field & validation config persistence,
 conditional logic rules, version publishing/snapshots, public submissions,
-and admin submission viewing using D1 SQL queries.
+and admin submission viewing using parameterized PostgreSQL queries.
 """
 import json
 import re
@@ -15,8 +15,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
 from fastapi.responses import JSONResponse
 
-from app.db.d1 import (
-    D1Database,
+from app.db.postgres import (
+    PostgresDatabase,
     field_from_row,
     form_from_row,
     option_from_row,
@@ -24,10 +24,11 @@ from app.db.d1 import (
     parse_json,
     parse_uuid,
     rule_from_row,
+    string_array_param,
     submission_from_row,
     to_bool,
     uploaded_file_from_row,
-    utcnow_iso,
+    utcnow,
     version_from_row,
 )
 from app.schemas.conditional_rule import ConditionalRuleCreate, ConditionalRuleUpdate
@@ -71,7 +72,7 @@ def _ensure_unique_field_name(base_name: str, existing_names: set[str]) -> str:
     return candidate
 
 
-async def _generate_unique_slug(db: D1Database, title: str) -> str:
+async def _generate_unique_slug(db: PostgresDatabase, title: str) -> str:
     base = re.sub(r"[^a-z0-9]+", "-", title.strip().lower()).strip("-")[:40] or "form"
     for _ in range(10):
         candidate = f"{base}-{uuid.uuid4().hex[:6]}"
@@ -84,7 +85,7 @@ async def _generate_unique_slug(db: D1Database, title: str) -> str:
     return f"form-{uuid.uuid4().hex[:10]}"
 
 
-async def _generate_unique_response_id(db: D1Database) -> str:
+async def _generate_unique_response_id(db: PostgresDatabase) -> str:
     for _ in range(10):
         candidate = f"RESP-{uuid.uuid4().hex[:6].upper()}"
         existing = await db.fetch_one(
@@ -96,7 +97,7 @@ async def _generate_unique_response_id(db: D1Database) -> str:
     return f"RESP-{uuid.uuid4().hex[:10].upper()}"
 
 
-async def get_form_or_404(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace:
+async def get_form_or_404(db: PostgresDatabase, form_id: uuid.UUID) -> SimpleNamespace:
     row = await db.fetch_one("SELECT * FROM forms WHERE id = ?", str(form_id))
     if not row:
         raise HTTPException(
@@ -123,7 +124,7 @@ def assert_form_owner(form: SimpleNamespace, current_user: Any) -> None:
 
 
 async def assert_form_owner_by_id(
-    db: D1Database, form_id: uuid.UUID, current_user: Any
+    db: PostgresDatabase, form_id: uuid.UUID, current_user: Any
 ) -> SimpleNamespace:
     form = await get_form_or_404(db, form_id)
     assert_form_owner(form, current_user)
@@ -131,7 +132,7 @@ async def assert_form_owner_by_id(
 
 
 async def assert_field_owner(
-    db: D1Database,
+    db: PostgresDatabase,
     field_id: uuid.UUID,
     current_user: Any,
     expected_form_id: Optional[uuid.UUID] = None,
@@ -163,7 +164,7 @@ async def assert_field_owner(
 
 
 async def assert_rule_owner(
-    db: D1Database,
+    db: PostgresDatabase,
     rule_id: uuid.UUID,
     current_user: Any,
     expected_form_id: Optional[uuid.UUID] = None,
@@ -194,7 +195,7 @@ async def assert_rule_owner(
     return form
 
 
-async def _get_active_version(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace:
+async def _get_active_version(db: PostgresDatabase, form_id: uuid.UUID) -> SimpleNamespace:
     row = await db.fetch_one(
         """
         SELECT * FROM form_versions
@@ -213,7 +214,7 @@ async def _get_active_version(db: D1Database, form_id: uuid.UUID) -> SimpleNames
 
 
 async def _load_fields_with_options(
-    db: D1Database, version_id: uuid.UUID
+    db: PostgresDatabase, version_id: uuid.UUID
 ) -> List[SimpleNamespace]:
     field_rows = await db.fetch_all(
         """
@@ -245,7 +246,7 @@ async def _load_fields_with_options(
     ]
 
 
-async def _load_rules(db: D1Database, version_id: uuid.UUID) -> List[SimpleNamespace]:
+async def _load_rules(db: PostgresDatabase, version_id: uuid.UUID) -> List[SimpleNamespace]:
     rows = await db.fetch_all(
         """
         SELECT * FROM conditional_rules
@@ -285,7 +286,7 @@ def _serialize_field_response(field_ns: SimpleNamespace) -> Dict[str, Any]:
 
 
 async def _ensure_draft_version(
-    db: D1Database, form: SimpleNamespace, version: SimpleNamespace
+    db: PostgresDatabase, form: SimpleNamespace, version: SimpleNamespace
 ) -> SimpleNamespace:
     if form.status == "archived" or version.status == "archived":
         raise HTTPException(
@@ -304,12 +305,12 @@ async def _ensure_draft_version(
 
 
 async def create_form(
-    db: D1Database, form_in: FormCreate, owner_id: Optional[uuid.UUID] = None
+    db: PostgresDatabase, form_in: FormCreate, owner_id: Optional[uuid.UUID] = None
 ) -> SimpleNamespace:
     form_id = str(uuid.uuid4())
     version_id = str(uuid.uuid4())
     slug = await _generate_unique_slug(db, form_in.title)
-    now = utcnow_iso()
+    now = utcnow()
     owner_str = str(owner_id) if owner_id else None
 
     await db.batch(
@@ -319,7 +320,7 @@ async def create_form(
                 INSERT INTO forms (
                     id, title, description, owner_id, status, is_active,
                     retention_days, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'draft', 1, 90, ?, ?)
+                ) VALUES (?, ?, ?, ?, 'draft', TRUE, 90, ?, ?)
                 """,
                 (form_id, form_in.title, form_in.description, owner_str, now, now),
             ),
@@ -329,7 +330,7 @@ async def create_form(
                     id, form_id, version_number, title, description, status,
                     shareable_slug, is_published, is_active, published_at,
                     created_at, updated_at
-                ) VALUES (?, ?, 1, ?, ?, 'draft', ?, 0, 1, NULL, ?, ?)
+                ) VALUES (?, ?, 1, ?, ?, 'draft', ?, FALSE, TRUE, NULL, ?, ?)
                 """,
                 (version_id, form_id, form_in.title, form_in.description, slug, now, now),
             ),
@@ -344,7 +345,7 @@ async def create_form(
 
 
 async def list_forms(
-    db: D1Database,
+    db: PostgresDatabase,
     owner_id: Optional[uuid.UUID] = None,
     search: Optional[str] = None,
     status_filter: Optional[str] = None,
@@ -422,7 +423,7 @@ async def list_forms(
     return results
 
 
-async def get_form_schema(db: D1Database, form_id: uuid.UUID) -> FormDetailResponse:
+async def get_form_schema(db: PostgresDatabase, form_id: uuid.UUID) -> FormDetailResponse:
     form = await get_form_or_404(db, form_id)
     version = await _get_active_version(db, form.id)
     fields = await _load_fields_with_options(db, version.id)
@@ -460,7 +461,7 @@ async def get_form_schema(db: D1Database, form_id: uuid.UUID) -> FormDetailRespo
 
 
 async def update_form(
-    db: D1Database, form_id: uuid.UUID, form_in: FormUpdate
+    db: PostgresDatabase, form_id: uuid.UUID, form_in: FormUpdate
 ) -> SimpleNamespace:
     form = await get_form_or_404(db, form_id)
     if form.status == "archived":
@@ -474,7 +475,7 @@ async def update_form(
 
     new_title = form_in.title if form_in.title is not None else form.title
     new_desc = form_in.description if form_in.description is not None else form.description
-    now = utcnow_iso()
+    now = utcnow()
 
     await db.batch(
         [
@@ -500,9 +501,9 @@ async def update_form(
     return updated
 
 
-async def archive_form(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace:
+async def archive_form(db: PostgresDatabase, form_id: uuid.UUID) -> SimpleNamespace:
     form = await get_form_or_404(db, form_id)
-    now = utcnow_iso()
+    now = utcnow()
     await db.execute(
         "UPDATE forms SET status = 'archived', updated_at = ? WHERE id = ?",
         now,
@@ -521,7 +522,7 @@ async def archive_form(db: D1Database, form_id: uuid.UUID) -> SimpleNamespace:
 
 
 async def add_field(
-    db: D1Database, form_id: uuid.UUID, field_in: FieldCreate
+    db: PostgresDatabase, form_id: uuid.UUID, field_in: FieldCreate
 ) -> Dict[str, Any]:
     form = await get_form_or_404(db, form_id)
     if form.status == "archived":
@@ -551,7 +552,7 @@ async def add_field(
     unique_name = _ensure_unique_field_name(desired_name, existing_names)
 
     field_id = str(uuid.uuid4())
-    now = utcnow_iso()
+    now = utcnow()
     validation_json = json.dumps(field_in.validation_config or {})
 
     statements: List[Tuple[str, Tuple[Any, ...]]] = [
@@ -620,7 +621,7 @@ async def add_field(
 
 
 async def update_field(
-    db: D1Database, field_id: uuid.UUID, field_in: FieldUpdate
+    db: PostgresDatabase, field_id: uuid.UUID, field_in: FieldUpdate
 ) -> Dict[str, Any]:
     field_row = await db.fetch_one("SELECT * FROM fields WHERE id = ?", str(field_id))
     if not field_row:
@@ -685,7 +686,7 @@ async def update_field(
         if field_in.validation_config is not None
         else (parse_json(field_row.get("validation_config"), {}) or {})
     )
-    now = utcnow_iso()
+    now = utcnow()
 
     statements: List[Tuple[str, Tuple[Any, ...]]] = [
         (
@@ -751,7 +752,7 @@ async def update_field(
     return _serialize_field_response(field_ns)
 
 
-async def remove_field(db: D1Database, field_id: uuid.UUID) -> Dict[str, str]:
+async def remove_field(db: PostgresDatabase, field_id: uuid.UUID) -> Dict[str, str]:
     field_row = await db.fetch_one("SELECT * FROM fields WHERE id = ?", str(field_id))
     if not field_row:
         raise HTTPException(
@@ -779,7 +780,7 @@ async def remove_field(db: D1Database, field_id: uuid.UUID) -> Dict[str, str]:
         field_id = uuid.UUID(str(cloned["id"]))
         version = draft_version
 
-    now = utcnow_iso()
+    now = utcnow()
     await db.batch(
         [
             (
@@ -795,13 +796,13 @@ async def remove_field(db: D1Database, field_id: uuid.UUID) -> Dict[str, str]:
 
 
 async def reorder_fields(
-    db: D1Database, form_id: uuid.UUID, reorder_in: FieldReorderRequest
+    db: PostgresDatabase, form_id: uuid.UUID, reorder_in: FieldReorderRequest
 ) -> FormDetailResponse:
     form = await get_form_or_404(db, form_id)
     version = await _get_active_version(db, form.id)
     version = await _ensure_draft_version(db, form, version)
 
-    now = utcnow_iso()
+    now = utcnow()
     statements: List[Tuple[str, Tuple[Any, ...]]] = []
 
     reorder_items: List[Tuple[str, int]] = []
@@ -841,7 +842,7 @@ async def reorder_fields(
 
 
 async def create_conditional_rule(
-    db: D1Database, form_id: uuid.UUID, rule_in: ConditionalRuleCreate
+    db: PostgresDatabase, form_id: uuid.UUID, rule_in: ConditionalRuleCreate
 ) -> SimpleNamespace:
     form = await get_form_or_404(db, form_id)
     version = await _get_active_version(db, form.id)
@@ -864,7 +865,7 @@ async def create_conditional_rule(
         )
 
     rule_id = str(uuid.uuid4())
-    now = utcnow_iso()
+    now = utcnow()
     await db.batch(
         [
             (
@@ -895,14 +896,14 @@ async def create_conditional_rule(
     return rule_from_row(row)
 
 
-async def get_form_rules(db: D1Database, form_id: uuid.UUID) -> List[SimpleNamespace]:
+async def get_form_rules(db: PostgresDatabase, form_id: uuid.UUID) -> List[SimpleNamespace]:
     form = await get_form_or_404(db, form_id)
     version = await _get_active_version(db, form.id)
     return await _load_rules(db, version.id)
 
 
 async def update_conditional_rule(
-    db: D1Database, rule_id: uuid.UUID, rule_in: ConditionalRuleUpdate
+    db: PostgresDatabase, rule_id: uuid.UUID, rule_in: ConditionalRuleUpdate
 ) -> SimpleNamespace:
     row = await db.fetch_one(
         "SELECT * FROM conditional_rules WHERE id = ?", str(rule_id)
@@ -975,7 +976,7 @@ async def update_conditional_rule(
             detail="trigger_field_id and target_field_id must belong to this form version.",
         )
 
-    now = utcnow_iso()
+    now = utcnow()
     await db.batch(
         [
             (
@@ -1009,7 +1010,7 @@ async def update_conditional_rule(
 
 
 async def delete_conditional_rule(
-    db: D1Database, rule_id: uuid.UUID
+    db: PostgresDatabase, rule_id: uuid.UUID
 ) -> Dict[str, str]:
     row = await db.fetch_one(
         "SELECT * FROM conditional_rules WHERE id = ?", str(rule_id)
@@ -1050,7 +1051,7 @@ async def delete_conditional_rule(
                 rule_id = uuid.UUID(str(cloned_rule["id"]))
         version = draft_version
 
-    now = utcnow_iso()
+    now = utcnow()
     await db.batch(
         [
             ("DELETE FROM conditional_rules WHERE id = ?", (str(rule_id),)),
@@ -1060,7 +1061,7 @@ async def delete_conditional_rule(
     return {"message": f"Conditional rule '{rule_id}' deleted successfully."}
 
 
-async def publish_form(db: D1Database, form_id: uuid.UUID) -> FormDetailResponse:
+async def publish_form(db: PostgresDatabase, form_id: uuid.UUID) -> FormDetailResponse:
     form = await get_form_or_404(db, form_id)
     if form.status == "archived":
         raise HTTPException(
@@ -1079,17 +1080,17 @@ async def publish_form(db: D1Database, form_id: uuid.UUID) -> FormDetailResponse
             detail="Cannot publish a form with zero fields. Add at least one question first.",
         )
 
-    now = utcnow_iso()
+    now = utcnow()
     await db.batch(
         [
             (
-                "UPDATE form_versions SET is_active = 0 WHERE form_id = ? AND id != ?",
+                "UPDATE form_versions SET is_active = FALSE WHERE form_id = ? AND id != ?",
                 (str(form.id), str(version.id)),
             ),
             (
                 """
                 UPDATE form_versions
-                SET status = 'published', is_published = 1, is_active = 1,
+                SET status = 'published', is_published = TRUE, is_active = TRUE,
                     published_at = COALESCE(published_at, ?), updated_at = ?
                 WHERE id = ?
                 """,
@@ -1104,7 +1105,7 @@ async def publish_form(db: D1Database, form_id: uuid.UUID) -> FormDetailResponse
     return await get_form_schema(db, form.id)
 
 
-async def create_new_draft(db: D1Database, form_id: uuid.UUID) -> FormDetailResponse:
+async def create_new_draft(db: PostgresDatabase, form_id: uuid.UUID) -> FormDetailResponse:
     form = await get_form_or_404(db, form_id)
     if form.status == "archived":
         raise HTTPException(
@@ -1126,20 +1127,20 @@ async def create_new_draft(db: D1Database, form_id: uuid.UUID) -> FormDetailResp
     next_version_number = (int(max_row["max_v"]) if max_row and max_row["max_v"] else 0) + 1
     new_version_id = str(uuid.uuid4())
     new_slug = await _generate_unique_slug(db, active_version.title or form.title)
-    now = utcnow_iso()
+    now = utcnow()
 
     old_fields = await _load_fields_with_options(db, active_version.id)
     old_rules = await _load_rules(db, active_version.id)
 
     statements: List[Tuple[str, Tuple[Any, ...]]] = [
-        ("UPDATE form_versions SET is_active = 0 WHERE form_id = ?", (str(form.id),)),
+        ("UPDATE form_versions SET is_active = FALSE WHERE form_id = ?", (str(form.id),)),
         (
             """
             INSERT INTO form_versions (
                 id, form_id, version_number, title, description, status,
                 shareable_slug, is_published, is_active, published_at,
                 created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, 'draft', ?, 0, 1, NULL, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, 'draft', ?, FALSE, TRUE, NULL, ?, ?)
             """,
             (
                 new_version_id,
@@ -1246,7 +1247,7 @@ async def create_new_draft(db: D1Database, form_id: uuid.UUID) -> FormDetailResp
 
 
 async def get_form_versions(
-    db: D1Database, form_id: uuid.UUID
+    db: PostgresDatabase, form_id: uuid.UUID
 ) -> List[FormVersionSummary]:
     form = await get_form_or_404(db, form_id)
     rows = await db.fetch_all(
@@ -1261,7 +1262,7 @@ async def get_form_versions(
 
 
 async def get_version_detail(
-    db: D1Database, form_id: uuid.UUID, version_id_or_number: str
+    db: PostgresDatabase, form_id: uuid.UUID, version_id_or_number: str
 ) -> FormVersionDetailResponse:
     form = await get_form_or_404(db, form_id)
     row = None
@@ -1319,7 +1320,7 @@ async def get_version_detail(
 
 
 async def generate_shareable_link(
-    db: D1Database, form_id: uuid.UUID
+    db: PostgresDatabase, form_id: uuid.UUID
 ) -> GenerateLinkResponse:
     form = await get_form_or_404(db, form_id)
     if form.status == "archived":
@@ -1331,7 +1332,7 @@ async def generate_shareable_link(
     row = await db.fetch_one(
         """
         SELECT * FROM form_versions
-        WHERE form_id = ? AND is_published = 1
+        WHERE form_id = ? AND is_published = TRUE
         ORDER BY is_active DESC, version_number DESC
         LIMIT 1
         """,
@@ -1354,7 +1355,7 @@ async def generate_shareable_link(
 
 
 async def _get_published_version_by_slug(
-    db: D1Database, slug: str
+    db: PostgresDatabase, slug: str
 ) -> SimpleNamespace:
     row = await db.fetch_one(
         """
@@ -1384,7 +1385,7 @@ async def _get_published_version_by_slug(
     latest_pub = await db.fetch_one(
         """
         SELECT * FROM form_versions
-        WHERE form_id = ? AND is_published = 1
+        WHERE form_id = ? AND is_published = TRUE
         ORDER BY is_active DESC, version_number DESC
         LIMIT 1
         """,
@@ -1399,7 +1400,7 @@ async def _get_published_version_by_slug(
 
 
 async def get_public_form_by_slug(
-    db: D1Database, slug: str
+    db: PostgresDatabase, slug: str
 ) -> PublicFormResponse:
     version = await _get_published_version_by_slug(db, slug)
     fields = await _load_fields_with_options(db, version.id)
@@ -1447,7 +1448,7 @@ async def get_public_form_by_slug(
 
 
 async def start_public_session(
-    db: D1Database,
+    db: PostgresDatabase,
     slug: str,
     respondent_ip: Optional[str] = None,
     user_agent: Optional[str] = None,
@@ -1457,7 +1458,6 @@ async def start_public_session(
     session_id = uuid.uuid4()
     token = str(uuid.uuid4())
     now_dt = datetime.now(timezone.utc)
-    now_iso = now_dt.isoformat()
 
     await db.execute(
         """
@@ -1465,16 +1465,16 @@ async def start_public_session(
             id, form_version_id, submitted_by_id, status, respondent_ip,
             user_agent, started_at, submitted_at, completion_time_seconds,
             response_id, is_archived, archived_at, created_at, updated_at
-        ) VALUES (?, ?, ?, 'in_progress', ?, ?, ?, NULL, NULL, NULL, 0, NULL, ?, ?)
+        ) VALUES (?, ?, ?, 'in_progress', ?, ?, ?, NULL, NULL, NULL, FALSE, NULL, ?, ?)
         """,
         str(session_id),
         str(version.id),
         str(submitted_by_id) if submitted_by_id else None,
         respondent_ip,
         user_agent,
-        now_iso,
-        now_iso,
-        now_iso,
+        now_dt,
+        now_dt,
+        now_dt,
     )
 
     return PublicStartResponse(
@@ -1505,7 +1505,7 @@ def _split_response_storage(field_type: str, value: Any) -> Tuple[Optional[str],
 
 
 async def submit_public_response(
-    db: D1Database,
+    db: PostgresDatabase,
     slug: str,
     submission_in: PublicSubmissionCreate,
     respondent_ip: Optional[str] = None,
@@ -1569,7 +1569,6 @@ async def submit_public_response(
         )
 
     now_dt = datetime.now(timezone.utc)
-    now_iso = now_dt.isoformat()
     response_id = await _generate_unique_response_id(db)
 
     existing_session = None
@@ -1607,13 +1606,13 @@ async def submit_public_response(
                 WHERE id = ?
                 """,
                 (
-                    now_iso,
+                    now_dt,
                     completion_seconds,
                     response_id,
                     respondent_ip,
                     user_agent,
                     str(submitted_by_id) if submitted_by_id else None,
-                    now_iso,
+                    now_dt,
                     submission_id,
                 ),
             )
@@ -1630,7 +1629,7 @@ async def submit_public_response(
                     id, form_version_id, submitted_by_id, status, respondent_ip,
                     user_agent, started_at, submitted_at, completion_time_seconds,
                     response_id, is_archived, archived_at, created_at, updated_at
-                ) VALUES (?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+                ) VALUES (?, ?, ?, 'submitted', ?, ?, ?, ?, ?, ?, FALSE, NULL, ?, ?)
                 """,
                 (
                     submission_id,
@@ -1638,12 +1637,12 @@ async def submit_public_response(
                     str(submitted_by_id) if submitted_by_id else None,
                     respondent_ip,
                     user_agent,
-                    now_iso,
-                    now_iso,
+                    now_dt,
+                    now_dt,
                     completion_seconds,
                     response_id,
-                    now_iso,
-                    now_iso,
+                    now_dt,
+                    now_dt,
                 ),
             )
         )
@@ -1673,8 +1672,8 @@ async def submit_public_response(
                     val_text,
                     val_num,
                     val_json,
-                    now_iso,
-                    now_iso,
+                    now_dt,
+                    now_dt,
                 ),
             )
         )
@@ -1689,7 +1688,7 @@ async def submit_public_response(
                         SET submission_id = ?, form_id = COALESCE(form_id, ?), updated_at = ?
                         WHERE id = ? AND submission_id IS NULL
                         """,
-                        (submission_id, str(version.form_id), now_iso, claimed_id),
+                        (submission_id, str(version.form_id), now_dt, claimed_id),
                     )
                 )
 
@@ -1706,7 +1705,7 @@ async def submit_public_response(
 
 
 async def get_form_submissions(
-    db: D1Database, form_id: uuid.UUID, current_user: Any = None
+    db: PostgresDatabase, form_id: uuid.UUID, current_user: Any = None
 ) -> FormSubmissionsListResponse:
     form = await get_form_or_404(db, form_id)
     assert_form_owner(form, current_user)
@@ -1731,24 +1730,24 @@ async def get_form_submissions(
             submissions=[],
         )
 
-    sub_ids = [str(r["id"]) for r in sub_rows]
+    sub_ids = string_array_param(r["id"] for r in sub_rows)
     rv_rows = await db.fetch_all(
         """
         SELECT rv.*, f.name AS field_name, f.label AS field_label, f.field_type AS field_type, f.order_index
         FROM response_values rv
         JOIN fields f ON f.id = rv.field_id
-        WHERE rv.submission_id IN (SELECT value FROM json_each(?))
+        WHERE rv.submission_id = ANY(?)
         ORDER BY f.order_index ASC
         """,
-        json.dumps(sub_ids),
+        sub_ids,
     )
 
     file_rows = await db.fetch_all(
         """
         SELECT * FROM uploaded_files
-        WHERE submission_id IN (SELECT value FROM json_each(?))
+        WHERE submission_id = ANY(?)
         """,
-        json.dumps(sub_ids),
+        sub_ids,
     )
     files_lookup: Dict[str, SimpleNamespace] = {}
     for fr in file_rows:

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, status, Response
 from app.core.config import settings
 from app.api.deps import get_db
-from app.db.d1 import D1Database
+from app.db.postgres import PostgresDatabase
 from app.schemas.health import HealthResponse, DatabaseHealthResponse
 from app.services.health_service import HealthService
 
@@ -33,11 +33,11 @@ async def get_application_health() -> HealthResponse:
     "/health/db",
     response_model=DatabaseHealthResponse,
     summary="Database Connectivity Verification",
-    description="Pings the Cloudflare D1 database by executing a test query and reporting latency."
+    description="Pings the Neon PostgreSQL database by executing a test query and reporting latency."
 )
 async def verify_database_health(
     response: Response,
-    db: D1Database = Depends(get_db)
+    db: PostgresDatabase = Depends(get_db)
 ) -> DatabaseHealthResponse:
     is_healthy, db_status = await HealthService.check_database_connectivity(db)
     if not is_healthy:

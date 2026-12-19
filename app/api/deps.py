@@ -1,5 +1,5 @@
 """
-API Dependencies and Helpers for Cloudflare D1 & Cookie/Bearer JWT Authentication.
+API Dependencies and Helpers for Neon PostgreSQL & Cookie/Bearer JWT Authentication.
 """
 from types import SimpleNamespace
 from typing import Optional
@@ -8,7 +8,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 from app.core.config import settings
 from app.core.security import decode_access_token
-from app.db.d1 import D1Database
+from app.db.postgres import PostgresDatabase
 from app.services.auth_service import auth_service
 
 security_scheme = HTTPBearer(auto_error=False)
@@ -26,15 +26,15 @@ def _extract_session_token(
     return None
 
 
-async def get_db(request: Request) -> D1Database:
-    """Resolve the Cloudflare D1 database binding from the current request scope."""
-    env = request.scope.get("env")
-    if env is None or getattr(env, "DB", None) is None:
+async def get_db(request: Request) -> PostgresDatabase:
+    """Resolve the Neon PostgreSQL connection pool from FastAPI app state."""
+    pool = getattr(request.app.state, "db_pool", None)
+    if pool is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="D1 database binding 'DB' is unavailable.",
+            detail="Database connection pool is unavailable.",
         )
-    return D1Database(env.DB)
+    return PostgresDatabase(pool)
 
 
 DatabaseSession = Depends(get_db)
@@ -42,7 +42,7 @@ DatabaseSession = Depends(get_db)
 
 async def get_current_user(
     request: Request,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
 ) -> SimpleNamespace:
     """Verify session cookie or bearer JWT token, including session_version."""
@@ -95,7 +95,7 @@ async def get_current_active_user(
 
 async def get_optional_current_user(
     request: Request,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
 ) -> Optional[SimpleNamespace]:
     token = _extract_session_token(request, credentials)

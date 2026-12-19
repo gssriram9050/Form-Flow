@@ -205,14 +205,14 @@ def decode_oauth_state_token(token: str) -> Optional[Dict[str, Any]]:
 
 
 def set_session_cookie(response: Response, token: str) -> None:
-    """Attach HttpOnly, Secure, SameSite=Lax signed session cookie."""
+    """Attach HttpOnly, Secure, SameSite cookie for the authenticated session."""
     response.set_cookie(
         key=settings.SESSION_COOKIE_NAME,
         value=token,
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         httponly=True,
-        secure=True,
-        samesite="lax",
+        secure=settings.COOKIE_SECURE,
+        samesite=settings.COOKIE_SAMESITE,
         path="/",
     )
 
@@ -222,20 +222,20 @@ def clear_session_cookie(response: Response) -> None:
     response.delete_cookie(
         key=settings.SESSION_COOKIE_NAME,
         httponly=True,
-        secure=True,
-        samesite="lax",
+        secure=settings.COOKIE_SECURE,
+        samesite=settings.COOKIE_SAMESITE,
         path="/",
     )
 
 
 def set_oauth_cookie(response: Response, token: str) -> None:
-    """Attach short-lived HttpOnly, Secure, SameSite=Lax OAuth state/PKCE cookie."""
+    """Attach short-lived HttpOnly, SameSite=Lax OAuth state/PKCE cookie."""
     response.set_cookie(
         key=settings.OAUTH_COOKIE_NAME,
         value=token,
         max_age=600,
         httponly=True,
-        secure=True,
+        secure=settings.COOKIE_SECURE,
         samesite="lax",
         path="/",
     )
@@ -246,7 +246,7 @@ def clear_oauth_cookie(response: Response) -> None:
     response.delete_cookie(
         key=settings.OAUTH_COOKIE_NAME,
         httponly=True,
-        secure=True,
+        secure=settings.COOKIE_SECURE,
         samesite="lax",
         path="/",
     )

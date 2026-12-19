@@ -1,5 +1,5 @@
 """
-File Upload & Secure Signed Download Endpoints (Cloudflare D1 + Workers KV).
+File Upload & Secure Signed Download Endpoints (Neon PostgreSQL + S3-compatible Object Storage).
 """
 import re
 import uuid
@@ -9,11 +9,12 @@ from typing import Optional
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 
 from app.api.deps import CurrentUser, DatabaseSession, OptionalCurrentUser
+from app.core.config import settings
 from app.core.errors import AppAPIError
-from app.core.kv import kv_get_bytes, kv_put_bytes
 from app.core.rate_limit import check_rate_limit, get_client_ip
 from app.core.security import create_file_download_token, decode_file_download_token
-from app.db.d1 import D1Database, uploaded_file_from_row, utcnow_iso
+from app.core.storage import is_storage_configured, storage_get_bytes, storage_put_bytes
+from app.db.postgres import PostgresDatabase, uploaded_file_from_row, utcnow
 from app.schemas.uploaded_file import FileDownloadTokenResponse, UploadedFileResponse
 
 router = APIRouter(tags=["File Upload & Secure File Access"])
@@ -33,13 +34,13 @@ def sanitize_filename(name: str) -> str:
     response_model=UploadedFileResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload respondent file attachment",
-    description="Validates file type (pdf, doc, docx, jpg, png) and max 5 MB size. Saves file in Workers KV storage.",
+    description="Validates file type (pdf, doc, docx, jpg, png) and max 5 MB size. Saves file in Neon S3-compatible object storage.",
 )
 async def upload_file(
     request: Request,
     file: UploadFile = File(...),
     form_id: Optional[uuid.UUID] = Form(None),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: Optional[SimpleNamespace] = OptionalCurrentUser,
 ) -> UploadedFileResponse:
     client_ip = get_client_ip(request)
@@ -94,21 +95,21 @@ async def upload_file(
             detail="File size exceeds maximum allowed limit of 5 MB.",
         )
 
-    env = request.scope.get("env")
-    kv_uploads = getattr(env, "UPLOADS", None) if env is not None else None
-    if kv_uploads is None:
+    if not is_storage_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Workers KV binding 'UPLOADS' is unavailable.",
+            detail="Object storage is unavailable.",
         )
 
     file_id = str(uuid.uuid4())
     safe_original = sanitize_filename(file.filename)
     stored_name = f"{uuid.uuid4().hex[:6]}_{safe_original}"
-    file_path = f"kv://{stored_name}"
-    now = utcnow_iso()
+    object_key = f"uploads/{stored_name}"
+    file_path = f"s3://{settings.S3_BUCKET}/{object_key}"
+    mime_type = file.content_type or "application/octet-stream"
+    now = utcnow()
 
-    await kv_put_bytes(kv_uploads, stored_name, content)
+    await storage_put_bytes(object_key, content, content_type=mime_type)
 
     await db.execute(
         """
@@ -123,7 +124,7 @@ async def upload_file(
         stored_name,
         file_path,
         file_size,
-        file.content_type or "application/octet-stream",
+        mime_type,
         now,
         str(current_user.id) if current_user else None,
         str(form_id) if form_id else None,
@@ -144,7 +145,7 @@ async def upload_file(
 )
 async def get_file_download_token(
     file_id: uuid.UUID,
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser,
 ) -> FileDownloadTokenResponse:
     row = await db.fetch_one("SELECT * FROM uploaded_files WHERE id = ?", str(file_id))
@@ -195,7 +196,7 @@ async def get_file_download_token(
 async def download_file_by_token(
     request: Request,
     token: str = Query(..., description="10-minute signed download JWT token"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
 ) -> Response:
     payload = decode_file_download_token(token)
     if not payload or not payload.get("file_id"):
@@ -220,15 +221,16 @@ async def download_file_by_token(
         )
 
     file_record = uploaded_file_from_row(row)
-    env = request.scope.get("env")
-    kv_uploads = getattr(env, "UPLOADS", None) if env is not None else None
-    if kv_uploads is None:
+    if not is_storage_configured():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Workers KV binding 'UPLOADS' is unavailable.",
+            detail="Object storage is unavailable.",
         )
 
-    data = await kv_get_bytes(kv_uploads, file_record.stored_name)
+    object_key = f"uploads/{file_record.stored_name}"
+    data = await storage_get_bytes(object_key)
+    if data is None:
+        data = await storage_get_bytes(file_record.stored_name)
     if data is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

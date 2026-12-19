@@ -1,5 +1,5 @@
 """
-Milestone 3 Analytics & Paginated Responses Service (Async Cloudflare D1).
+Milestone 3 Analytics & Paginated Responses Service (Async Neon PostgreSQL).
 
 Computes form-level KPIs, field-wise option/rating distributions, and
 paginated, searchable, field-filterable submission listings.
@@ -14,14 +14,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException, status
 
-from app.db.d1 import (
-    D1Database,
+from app.db.postgres import (
+    PostgresDatabase,
     field_from_row,
     form_from_row,
     option_from_row,
     parse_dt,
     parse_json,
     parse_uuid,
+    string_array_param,
     submission_from_row,
     to_bool,
     uploaded_file_from_row,
@@ -56,26 +57,25 @@ def _assert_form_access(form: SimpleNamespace, current_user: Any) -> None:
         )
 
 
-def _normalize_date_bound(val: Any, end_of_day: bool = False) -> Optional[str]:
+def _normalize_date_bound(val: Any, end_of_day: bool = False) -> Optional[datetime]:
     if val is None or val == "":
         return None
     if isinstance(val, datetime):
-        dt = val.astimezone(timezone.utc) if val.tzinfo else val.replace(tzinfo=timezone.utc)
-        return dt.isoformat()
+        return val.astimezone(timezone.utc) if val.tzinfo else val.replace(tzinfo=timezone.utc)
     if isinstance(val, date):
         t = time(23, 59, 59, 999999) if end_of_day else time(0, 0, 0, 0)
-        return datetime.combine(val, t, tzinfo=timezone.utc).isoformat()
+        return datetime.combine(val, t, tzinfo=timezone.utc)
 
     raw = str(val).strip()
     if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
         parsed_date = date.fromisoformat(raw)
         t = time(23, 59, 59, 999999) if end_of_day else time(0, 0, 0, 0)
-        return datetime.combine(parsed_date, t, tzinfo=timezone.utc).isoformat()
+        return datetime.combine(parsed_date, t, tzinfo=timezone.utc)
 
     dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     if not dt.tzinfo:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.isoformat()
+    return dt
 
 
 def _format_duration(seconds: float) -> str:
@@ -99,18 +99,18 @@ def _extract_rv_value(rv_row: Dict[str, Any]) -> Any:
 
 
 async def _load_version_fields(
-    db: D1Database, version_ids: List[str]
+    db: PostgresDatabase, version_ids: List[str]
 ) -> Tuple[List[SimpleNamespace], Dict[str, SimpleNamespace]]:
     if not version_ids:
         return [], {}
-    ids_json = json.dumps(version_ids)
+    ids_arr = string_array_param(version_ids)
     field_rows = await db.fetch_all(
         """
         SELECT * FROM fields
-        WHERE form_version_id IN (SELECT value FROM json_each(?))
+        WHERE form_version_id = ANY(?)
         ORDER BY order_index ASC, created_at ASC
         """,
-        ids_json,
+        ids_arr,
     )
     if not field_rows:
         return [], {}
@@ -119,11 +119,11 @@ async def _load_version_fields(
         """
         SELECT * FROM field_options
         WHERE field_id IN (
-            SELECT id FROM fields WHERE form_version_id IN (SELECT value FROM json_each(?))
+            SELECT id FROM fields WHERE form_version_id = ANY(?)
         )
         ORDER BY order_index ASC
         """,
-        ids_json,
+        ids_arr,
     )
     opts_by_field: Dict[str, List[SimpleNamespace]] = {}
     for orow in opt_rows:
@@ -139,7 +139,7 @@ async def _load_version_fields(
 
 
 async def get_form_analytics(
-    db: D1Database,
+    db: PostgresDatabase,
     form_id: uuid.UUID,
     current_user: Any = None,
     from_date: Any = None,
@@ -240,14 +240,14 @@ async def get_form_analytics(
 
     rv_rows: List[Dict[str, Any]] = []
     if submitted_rows:
-        submitted_ids = [str(r["id"]) for r in submitted_rows]
+        submitted_ids = string_array_param(r["id"] for r in submitted_rows)
         rv_rows = await db.fetch_all(
             """
             SELECT rv.*
             FROM response_values rv
-            WHERE rv.submission_id IN (SELECT value FROM json_each(?))
+            WHERE rv.submission_id = ANY(?)
             """,
-            json.dumps(submitted_ids),
+            submitted_ids,
         )
 
     values_by_target_field: Dict[uuid.UUID, List[Any]] = {f.id: [] for f in target_fields}
@@ -371,7 +371,7 @@ async def get_form_analytics(
 
 
 async def get_paginated_responses(
-    db: D1Database,
+    db: PostgresDatabase,
     form_id: uuid.UUID,
     current_user: Any = None,
     page: int = 1,
@@ -413,10 +413,10 @@ async def get_paginated_responses(
 
     clean_status = (status_filter or "all").strip().lower()
     if clean_status == "archived":
-        clauses.append("s.is_archived = 1")
+        clauses.append("s.is_archived = TRUE")
     else:
         if not include_archived:
-            clauses.append("s.is_archived = 0")
+            clauses.append("s.is_archived = FALSE")
         if clean_status in ("completed", "submitted"):
             clauses.append("s.status = 'submitted'")
         elif clean_status in ("incomplete", "in_progress"):
@@ -456,24 +456,24 @@ async def get_paginated_responses(
             fields=fields_meta,
         )
 
-    sub_ids = [str(r["id"]) for r in sub_rows]
+    sub_ids = string_array_param(r["id"] for r in sub_rows)
     rv_rows = await db.fetch_all(
         """
         SELECT rv.*, f.label AS field_label, f.field_type AS field_type, f.order_index
         FROM response_values rv
         JOIN fields f ON f.id = rv.field_id
-        WHERE rv.submission_id IN (SELECT value FROM json_each(?))
+        WHERE rv.submission_id = ANY(?)
         ORDER BY f.order_index ASC
         """,
-        json.dumps(sub_ids),
+        sub_ids,
     )
 
     file_rows = await db.fetch_all(
         """
         SELECT * FROM uploaded_files
-        WHERE submission_id IN (SELECT value FROM json_each(?))
+        WHERE submission_id = ANY(?)
         """,
-        json.dumps(sub_ids),
+        sub_ids,
     )
     files_lookup: Dict[str, Any] = {}
     for fr in file_rows:

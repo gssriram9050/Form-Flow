@@ -198,14 +198,14 @@
             <section>
                 <h2>3. Data Storage &amp; Security</h2>
                 <p>
-                    All traffic between your browser and FormFlow is protected by HTTPS/TLS in transit and strict response security headers. Data at rest is stored in encrypted storage on Cloudflare. For accounts registered with a password, passwords are protected with one-way cryptographic <code>PBKDF2-HMAC-SHA256</code> hashing (100,000 iterations with random per-user salts). Account verification and password-reset OTP codes are stored as SHA-256 hashes with 10-minute expiration, session tokens and Google OAuth PKCE <code>S256</code> state tokens are cryptographically signed and time-limited, and form access is restricted by row-level owner authorization checks.
+                    All traffic between your browser and FormFlow is protected by HTTPS/TLS in transit and strict response security headers. Data at rest is stored in encrypted infrastructure across Render and Neon. For accounts registered with a password, passwords are protected with one-way cryptographic <code>PBKDF2-HMAC-SHA256</code> hashing (100,000 iterations with random per-user salts). Account verification and password-reset OTP codes are stored as SHA-256 hashes with 10-minute expiration, session tokens and Google OAuth PKCE <code>S256</code> state tokens are cryptographically signed and time-limited, and form access is restricted by row-level owner authorization checks.
                 </p>
             </section>
 
             <section>
                 <h2>4. Infrastructure Providers</h2>
                 <p>
-                    <strong>Cloudflare</strong> serves as our sole cloud hosting, Workers runtime, database (Cloudflare D1), and file/avatar object storage (Cloudflare Workers KV) provider. We also connect to <strong>Google OAuth 2.0</strong> (when you choose to sign in with Google) and <strong>Resend</strong> (our active transactional email delivery provider for verification codes and security alerts).
+                    <strong>Cloudflare Pages</strong> hosts our static web frontend, <strong>Render</strong> hosts our FastAPI backend API, and <strong>Neon</strong> provides our PostgreSQL database and S3-compatible object storage for attachments and avatars. We also connect to <strong>Google OAuth 2.0</strong> (when you choose to sign in with Google) and <strong>Resend</strong> (our active transactional email delivery provider for verification codes and security alerts).
                 </p>
             </section>
 

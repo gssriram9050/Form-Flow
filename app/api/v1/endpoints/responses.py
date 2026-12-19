@@ -12,7 +12,7 @@ import uuid
 from typing import Optional
 from fastapi import APIRouter, Body, Path, Query, Response
 from types import SimpleNamespace
-from app.db.d1 import D1Database
+from app.db.postgres import PostgresDatabase
 
 from app.api.deps import DatabaseSession, CurrentUser
 from app.schemas.analytics import (
@@ -42,7 +42,7 @@ async def export_responses_csv(
     version_id: Optional[uuid.UUID] = Query(None, description="Optional FormVersion UUID filter"),
     include_archived: bool = Query(False, description="Include retention-archived responses"),
     status: Optional[str] = Query("completed", description="Filter export status: completed, all, incomplete"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser
 ) -> Response:
     """Generate and return downloadable responses.csv."""
@@ -74,7 +74,7 @@ async def export_responses_json(
     version_id: Optional[uuid.UUID] = Query(None, description="Optional FormVersion UUID filter"),
     include_archived: bool = Query(False, description="Include retention-archived responses"),
     status: Optional[str] = Query("completed", description="Filter export status: completed, all, incomplete"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser
 ) -> Response:
     """Generate and return downloadable responses.json."""
@@ -104,7 +104,7 @@ async def export_responses_json(
 )
 async def get_response_detail(
     id: str = Path(..., description="Submission UUID or human-readable Response ID (e.g. RESP-...)"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser
 ) -> ResponseDetailResponse:
     """Retrieve complete single-response details for an owned form."""
@@ -127,7 +127,7 @@ async def get_response_detail(
 async def bulk_delete_form_responses(
     payload: BulkDeleteResponsesRequest,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser
 ) -> BulkDeleteResponsesResult:
     """Delete multiple selected responses scoped to a form and log the action."""
@@ -147,7 +147,7 @@ async def bulk_delete_form_responses(
 )
 async def bulk_delete_responses(
     payload: BulkDeleteResponsesRequest = Body(...),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser
 ) -> BulkDeleteResponsesResult:
     """Delete multiple selected responses and record an audit log entry."""
@@ -171,7 +171,7 @@ async def bulk_delete_responses(
 async def update_form_retention_policy(
     payload: RetentionPolicyUpdate,
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser
 ) -> RetentionPolicyResponse:
     """Update retention_days setting on the owner's form."""
@@ -192,7 +192,7 @@ async def update_form_retention_policy(
 async def apply_form_retention_policy(
     id: uuid.UUID = Path(..., description="Unique Form UUID"),
     payload: Optional[RetentionApplyRequest] = Body(None),
-    db: D1Database = DatabaseSession,
+    db: PostgresDatabase = DatabaseSession,
     current_user: SimpleNamespace = CurrentUser
 ) -> RetentionApplyResult:
     """Auto-archive responses older than retention_days and persist an audit log."""
